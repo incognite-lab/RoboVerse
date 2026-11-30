@@ -42,6 +42,7 @@ def model_kwargs(config, num_joints):
         checkpoint_visual=bool(config.get("dagger_new_checkpoint_visual", True)),
         architecture_version=2,
         visual_normalization="batchnorm" if config.get("dagger_new_pretrained_visual", False) else "groupnorm",
+        visual_bfloat16=bool(config.get("dagger_new_visual_bfloat16", False)),
     )
 
 

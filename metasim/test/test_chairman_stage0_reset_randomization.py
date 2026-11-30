@@ -1,11 +1,14 @@
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import torch
 
+from metasim.cfg.checkers.checkers import _ChairManChecker
 from metasim.cfg.checkers.stages_chairman import (
     _cached_stage0_batch,
     _randomize_stage0_batch,
+    reset_chairman,
 )
 
 
@@ -92,6 +95,56 @@ class ChairmanStage0ResetRandomizationTest(unittest.TestCase):
                 first["chair"]["joint_pos"], second["chair"]["joint_pos"]
             )
         )
+
+    def test_mixed_partial_reset_keeps_eval_snapshot_and_untouched_rows_separate(self):
+        handler = self._handler()
+        handler.num_envs = 4
+        reward = SimpleNamespace(actual_stage=torch.tensor([2, 2, 3, 4]),
+                                 completed_stages=torch.ones(4, dtype=torch.long))
+        snapshot = self._batch(count=1)
+        snapshot['g1_with_hands']['pos'].fill_(9.)
+        handler.task.reward_functions = [reward]
+        handler.task.reset_to_stage0 = True
+        handler.task.dagger_inline_evaluation = SimpleNamespace(
+            starts=torch.tensor([-1, 2, -1, -1]), active_stages=(2,),
+            banks={2: snapshot}, generator=torch.Generator().manual_seed(1),
+        )
+        handler.pack_state_batch = lambda _states: self._batch(count=1)
+        handler.get_states = lambda: None
+        poses = torch.full((4, 3), 50.)
+
+        def install(batch, env_ids):
+            poses[env_ids] = batch['g1_with_hands']['pos']
+
+        handler.set_packed_state_batch = install
+        with patch('metasim.cfg.checkers.stages_chairman.BUFFER_INITIALIZED', True):
+            reset_chairman(handler, [1, 0])
+        self.assertEqual(reward.actual_stage.tolist(), [0, 2, 3, 4])
+        self.assertEqual(reward.completed_stages.tolist(), [0, 0, 1, 1])
+        self.assertEqual(poses[1].tolist(), [9., 9., 9.])
+        self.assertTrue(-4. <= poses[0, 0] <= -2.)
+        self.assertTrue(torch.all(poses[2:] == 50.))
+
+    def test_inline_goal_is_per_slot_and_eval_progress_never_seeds_curriculum(self):
+        handler = self._handler()
+        handler.num_envs = 3
+        handler.get_states = lambda: None
+        handler.task.reward_functions = [SimpleNamespace(
+            actual_stage=torch.zeros(3, dtype=torch.long),
+            completed_stages=torch.zeros(3, dtype=torch.long),
+        )]
+        handler.task.dagger_target_stage = 4
+        handler.task.snapshot_save_probability = 1.
+        handler.task.dagger_inline_evaluation = SimpleNamespace(targets=torch.tensor([-1, 0, 4]))
+        checker = _ChairManChecker()
+        stage_checks = {f'stege{stage}_chacker': lambda states, handler, mask: (torch.zeros_like(mask), mask)
+                        for stage in range(6)}
+        with patch.multiple('metasim.cfg.checkers.stages_chairman', **stage_checks), patch(
+                'metasim.cfg.checkers.stages_chairman.save_snapshots_chairman', return_value=[]) as save:
+            checker.check(handler)
+        self.assertEqual(handler.task.just_finished.tolist(), [False, True, False])
+        self.assertEqual(handler.task.completed_stage_events.tolist(), [0, 0, 0])
+        self.assertEqual(save.call_args.args[1].tolist(), [0])
 
 
 if __name__ == "__main__":

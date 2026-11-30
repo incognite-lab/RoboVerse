@@ -1,6 +1,8 @@
-# Starting point for L40/L40S: full 640x360 ResNet-18 + GRU, not a measured optimum.
-# Find and confirm a faster configuration: python config_run/benchmark_dagger_scaling.py
-# Add --train-best only to start production after successful confirmation.
+# L40/L40S starting profile for 400 envs and 42 GiB available VRAM.
+# Inline evaluation borrows 50 slots; the same scene advances the other 350.
+# CUDA uint8 replay: 96 slots x 192 steps, about 11.9 GiB of tensors.
+# Measure total Nyx/Genesis and PyTorch memory before increasing replay or batches.
+# Run: python config_run/main_separate.py chairman_separate/train_dagger_cluster_l40
 sim: genesis
 robots:
 - g1_with_hands
@@ -89,25 +91,26 @@ dagger_new_visual_learning_rate: 0.00001
 # Freeze ONLY a pretrained backbone for N successful gradient updates (not simulator steps).
 # Update N+1 starts fine-tuning. Set 0 for immediate fine-tuning; ignored when pretrained=false.
 dagger_new_visual_warmup_updates: 1000
-model_save_path: ./config_run/output/dagger_separate_l40_stable_v2_640x360
+model_save_path: ./config_run/output/dagger_separate_l40s_inline_fast_640x360
 model_save_freq: 12500
-tensorboard_log: ./config_run/output/dagger_separate_l40_stable_v2_640x360/tensorboard
+tensorboard_log: ./config_run/output/dagger_separate_l40s_inline_fast_640x360/tensorboard
 dagger_log_every: 100
 dagger_gpu_poll_seconds: 10
 dagger_camera_name: camera0
 dagger_image_width: 640
 dagger_image_height: 360
-dagger_store_per_step: 64
+dagger_store_per_step: 96
 dagger_train_every: 20
 dagger_updates_per_train: 10
 dagger_batch_size: 8
-dagger_buffer_steps: 193
+dagger_buffer_steps: 192
 dagger_buffer_device: cuda
 dagger_buffer_pin_memory: false
 dagger_new_buffer_device: cuda
 dagger_new_batch_size: 16
-dagger_new_visual_batch_size: 4
-beta_schedule: stage_sawtooth
+dagger_new_visual_batch_size: 64
+dagger_new_visual_bfloat16: true
+beta_schedule: stage_adaptive
 beta_start: 1.0
 beta_end: 0.0
 expert_model_path: ./config_run/output/ppo_models_separate/run_2026-10-14_19-21-47_chairman_separate
@@ -168,7 +171,7 @@ policies:
     - previous_walk_command
     - stage
     - previous_policy_actions
-dagger_new_checkpoint_visual: true
+dagger_new_checkpoint_visual: false
 dagger_torch_threads: 4
 dagger_defer_camera_rendering: true
 
@@ -176,7 +179,7 @@ dagger_defer_camera_rendering: true
 # Balanced CPU archive retains teacher windows after online replay overwrites.
 dagger_demonstrations_per_stage: 16
 dagger_demonstration_fraction: 0.5
-dagger_teacher_anchor_fraction: 0.25
+dagger_teacher_anchor_fraction: 0.10
 # Learner budget scales with stored frames instead of silently shrinking at 400 envs.
 dagger_min_train_sample_ratio: 2.0
 dagger_new_weight_decay: 0.0001
@@ -185,16 +188,20 @@ dagger_new_weight_decay: 0.0001
 dagger_target_stage: 4
 # Teacher-only collection warmup; freeze per-stage teacher reference at its end.
 dagger_teacher_warmup_steps: 5000
-# Nominal beta slope: 1 -> 0 in 1000 vector steps outside recovery pauses.
-dagger_beta_decay_steps: 1000
-dagger_beta_stage_tolerance: 0.1
-dagger_beta_recovery_increment: 0.1
-dagger_beta_recovery_pause_steps: 500
+# Begin with student exposure in every phase. Drop help only after two
+# consistent student evaluations, and add it back in smaller increments.
+dagger_beta_after_warmup: 0.65
+dagger_beta_exploration_cap: 0.85
+dagger_beta_stage_tolerance: 0.10
+dagger_beta_recovery_increment: 0.05
+dagger_beta_decrement: 0.15
+dagger_beta_confirmations: 2
 dagger_beta_min_stage_attempts: 30
-# Pure-student probes in a separate scene, one cohort per stage.
-dagger_stage_eval_num_envs: 32
+# Intervals count training steps. A new student probe waits until the
+# previous probe finishes, then leaves a full interval for all 400 envs.
+dagger_stage_eval_num_envs: 50
 dagger_eval_every: 500
 dagger_eval_episodes: 32
 dagger_eval_max_steps: 6000
-# Also evaluate the complete requested prefix; this does not gate distillation.
+dagger_teacher_eval_retry_steps: 5000
 dagger_prefix_eval_every: 2500

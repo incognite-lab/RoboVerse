@@ -760,7 +760,7 @@ def stege4_chacker(states: list[EnvState], handler: BaseSimHandler, mask: torch.
     chair_lin_vel = states.objects["chair"].body_state[idx, chair_base_idx, 7:10]
 
     # Cílová pozice ze Stage 3 (0.75 - 1.0 = -0.25)
-    target_chair_pos = torch.tensor([-0.20, 0.0, 0.1], device=mask.device)
+    target_chair_pos = torch.tensor([-0.15, 0.0, 0.1], device=mask.device)
     chair_pos_diff = torch.norm(chair_pos - target_chair_pos, dim=-1)
     chair_vel_norm = torch.norm(chair_lin_vel, dim=-1)
 
@@ -908,7 +908,7 @@ def _repeat_packed_state(packed, count: int):
     }
 
 
-def _randomize_stage0_batch(handler: BaseSimHandler, batch) -> None:
+def _randomize_stage0_batch(handler: BaseSimHandler, batch, generator=None) -> None:
     """Randomize every mobile-G1 stage-0 row directly in the packed batch."""
     if handler.robot.name != "g1_with_hands":
         return
@@ -917,7 +917,8 @@ def _randomize_stage0_batch(handler: BaseSimHandler, batch) -> None:
     count = robot["pos"].shape[0]
     device = robot["pos"].device
     dtype = robot["pos"].dtype
-    generator = chairman_random_generator(handler)
+    if generator is None:
+        generator = chairman_random_generator(handler)
 
     robot_x = torch.empty(count, device=device, dtype=dtype).uniform_(
         *STAGE0_ROBOT_X_RANGE, generator=generator
@@ -972,7 +973,7 @@ def _randomize_stage0_batch(handler: BaseSimHandler, batch) -> None:
             chair_qpos[:, qpos_offset + index] = value
 
 
-def _cached_stage0_batch(handler: BaseSimHandler, env_ids: torch.Tensor):
+def _cached_stage0_batch(handler: BaseSimHandler, env_ids: torch.Tensor, generator=None):
     """Return a cached stage-0 template randomized independently per reset row."""
     cache_key = (handler.robot.name, str(handler.device))
     cache = getattr(handler, "_chairman_stage0_state_cache", None)
@@ -981,7 +982,7 @@ def _cached_stage0_batch(handler: BaseSimHandler, env_ids: torch.Tensor):
         handler._chairman_stage0_state_cache = cache
 
     batch = _repeat_packed_state(cache[1], env_ids.numel())
-    _randomize_stage0_batch(handler, batch)
+    _randomize_stage0_batch(handler, batch, generator)
     randomizer = getattr(handler.task, "randomize_chairman_reset_batch", None)
     if callable(randomizer):
         # A future randomizer can modify root poses, qpos and qvel in place;
@@ -1020,6 +1021,15 @@ def _copy_packed_rows(destination, source, row_ids, source_ids):
             source_value = source_entity.get(key)
             if source_value is not None:
                 destination_value[row_ids] = source_value.index_select(0, source_ids)
+
+
+def chairman_evaluation_banks(handler, stages):
+    """Capture packed restart states for fair teacher/student comparisons."""
+    stages = tuple(stage for stage in stages if stage > 0)
+    for stage in stages:
+        load_requested_stage_snapshots(stage)
+    banks = _snapshot_tensor_banks(handler, max(stages, default=0))
+    return {stage: banks[stage] for stage in stages if stage in banks}
 
 
 def _reset_chairman_legacy(
@@ -1168,10 +1178,19 @@ def reset_chairman(
                 reward_fn.reset(env_ids=env_ids, states=states)
         return
 
-    reset_batch = _cached_stage0_batch(handler, env_ids)
+    evaluation = getattr(handler.task, "dagger_inline_evaluation", None)
+    if evaluation is None:
+        train_rows = None
+        train_ids = env_ids
+    else:
+        starts = evaluation.starts[env_ids]
+        train_rows = (starts < 0).nonzero(as_tuple=True)[0]
+        train_ids = env_ids[train_rows]
+    reset_batch = _cached_stage0_batch(handler, train_ids) if train_ids.numel() else None
+    train_count = train_ids.numel()
 
     if reset_to_stage0:
-        new_stages = torch.zeros(reset_count, dtype=torch.long, device=handler.device)
+        new_stages = torch.zeros(train_count, dtype=torch.long, device=handler.device)
     else:
         if requested_stage is not None:
             max_available_stage = requested_stage
@@ -1188,15 +1207,15 @@ def reset_chairman(
             new_stages = torch.randint(
                 0,
                 max_available_stage + 1,
-                (reset_count,),
+                (train_count,),
                 device=handler.device,
                 generator=chairman_random_generator(handler),
             )
         else:
             new_stages = torch.full(
-                (reset_count,), requested_stage, dtype=torch.long, device=handler.device
+                (train_count,), requested_stage, dtype=torch.long, device=handler.device
             )
-        snapshot_banks = _snapshot_tensor_banks(handler, max_available_stage)
+        snapshot_banks = _snapshot_tensor_banks(handler, max_available_stage) if train_count else {}
         for stage in range(1, max_available_stage + 1):
             row_ids = (new_stages == stage).nonzero(as_tuple=False).flatten()
             bank = snapshot_banks.get(stage)
@@ -1212,6 +1231,36 @@ def reset_chairman(
                 generator=chairman_random_generator(handler),
             )
             _copy_packed_rows(reset_batch, bank, row_ids, source_ids)
+
+    if evaluation is not None:
+        eval_rows = (starts >= 0).nonzero(as_tuple=True)[0]
+        if eval_rows.numel():
+            eval_ids = env_ids[eval_rows]
+            eval_starts = starts[eval_rows]
+            eval_batch = _cached_stage0_batch(handler, eval_ids, evaluation.generator)
+            for stage in evaluation.active_stages:
+                if stage == 0:
+                    continue
+                rows = (eval_starts == stage).nonzero(as_tuple=True)[0]
+                if not rows.numel():
+                    continue
+                bank = evaluation.banks[stage]
+                bank_size = next(iter(next(iter(bank.values())).values())).shape[0]
+                sources = torch.randint(bank_size, (rows.numel(),), device=handler.device,
+                                        generator=evaluation.generator)
+                _copy_packed_rows(eval_batch, bank, rows, sources)
+            if train_count:
+                combined = {name: {key: value.new_empty((reset_count, *value.shape[1:]))
+                                   for key, value in entity.items()} for name, entity in eval_batch.items()}
+                _copy_packed_rows(combined, reset_batch, train_rows,
+                                  torch.arange(train_count, device=handler.device))
+                _copy_packed_rows(combined, eval_batch, eval_rows,
+                                  torch.arange(eval_rows.numel(), device=handler.device))
+                reset_batch = combined
+                starts[train_rows] = new_stages
+            else:
+                reset_batch = eval_batch
+            new_stages = starts
 
     current_stages.index_copy_(0, env_ids, new_stages)
     completed_stages.index_fill_(0, env_ids, 0)

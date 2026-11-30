@@ -34,6 +34,7 @@ def main():
     parser.add_argument("--num-envs", type=int)
     parser.add_argument("--student", choices=("auto", "legacy", "recurrent"), default="auto")
     parser.add_argument("--sequence-batch-size", type=int)
+    parser.add_argument("--visual-batch-size", type=int)
     parser.add_argument("--sequence-length", type=int)
     parser.add_argument("--burn-in", type=int)
     parser.add_argument("--updates-per-train", type=int)
@@ -43,6 +44,8 @@ def main():
     parser.add_argument("--quiet", action="store_true", help="Suppress repetitive asset INFO logs")
     parser.add_argument("--steps", type=int, default=101)
     parser.add_argument("--warmup", type=int, default=3)
+    parser.add_argument("--inline-eval-warmup", type=int, metavar="STEPS",
+                        help="Profile stage_adaptive including inline evaluation after STEPS training steps")
     parser.add_argument("--visual-warmup-updates", type=int, default=0,
                         help="Benchmark fine-tuning by default; use N to explicitly measure frozen-backbone warmup")
     parser.add_argument("--buffer-steps", type=int)
@@ -71,6 +74,13 @@ def main():
     config = yaml.safe_load(args.config_file.read_text()) if args.config_file else load_config_from_yaml(args.config)
     if args.student == "auto":
         args.student = "recurrent" if "_new" in config.get("train_or_eval", "") else "legacy"
+    inline_profile = args.inline_eval_warmup is not None
+    if inline_profile:
+        if (args.student != "recurrent" or config.get("beta_schedule") != "stage_adaptive"
+                or not 0 <= args.inline_eval_warmup < args.steps):
+            parser.error("--inline-eval-warmup requires stage_adaptive and a step before the end of the run")
+    configured_beta = {key: config[key] for key in ("beta_schedule", "beta_start", "beta_end", "dagger_eval_every")
+                       if key in config}
     args.num_envs = args.num_envs or int(config["num_envs"])
     args.threads = args.threads or int(config.get("dagger_torch_threads", 4))
     if args.quiet:
@@ -114,10 +124,13 @@ def main():
         # A frozen encoder would understate the steady-state training cost.
         dagger_new_visual_warmup_updates=args.visual_warmup_updates,
     )
+    if inline_profile:
+        config.update(configured_beta, dagger_teacher_warmup_steps=args.inline_eval_warmup)
     if args.buffer_steps is not None:
         config['dagger_buffer_steps'] = args.buffer_steps
     if args.student == "recurrent":
         for key, value in (("dagger_new_batch_size", args.sequence_batch_size),
+                           ("dagger_new_visual_batch_size", args.visual_batch_size),
                            ("dagger_new_sequence_length", args.sequence_length),
                            ("dagger_new_burn_in", args.burn_in),
                            ("dagger_new_buffer_device", args.replay_device)):
@@ -247,11 +260,11 @@ def main():
             torch.cuda.synchronize()
             torch.cuda.reset_peak_memory_stats()
         handler = base.env.handler
-        measure(env, "step", "env_step")
+        measure(env, "torch_step" if inline_profile else "step", "env_step")
         measure(handler, "_simulate", "physics")
         measure(handler, "get_body_states", "body_states")
         for name, camera in handler.camera_inst_dict.items():
-            measure(camera, "read", f"camera_read/{name}")
+            measure(camera, "read" if hasattr(camera, "read") else "render", f"camera_read/{name}")
         if args.student == "recurrent":
             measure(training_module.StudentInputs, "read", "student_inputs")
             measure(training_module, "train_sequence_step", "student_update")
@@ -265,7 +278,7 @@ def main():
             originals.append((training_module, 'load_policy_router', loader))
             def timed_loader(*a, **kw):
                 teacher, metadata = loader(*a, **kw)
-                measure(teacher, 'predict', 'teacher_predict', sync=True)
+                measure(teacher, 'predict_torch' if inline_profile else 'predict', 'teacher_predict', sync=True)
                 return teacher, metadata
             training_module.load_policy_router = timed_loader
         else:
@@ -335,6 +348,7 @@ def main():
             summary["sequence_length"] = config.get('dagger_new_sequence_length', 16)
             summary["burn_in"] = config.get('dagger_new_burn_in', 8)
             for tag in ("Speed/vector_steps_per_second", "Speed/trained_samples_per_second",
+                        "Speed/training_transitions_per_second", "Evaluation/active_envs", "Evaluation/student_envs",
                         "GPU/utilization_percent", "GPU/device_memory_used_mib", "Student/window_mse_loss"):
                 if tag in events.Tags()["scalars"]:
                     summary[tag] = [{"step": event.step, "value": event.value} for event in events.Scalars(tag)]

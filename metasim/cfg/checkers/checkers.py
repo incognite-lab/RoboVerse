@@ -964,7 +964,11 @@ class _ChairManChecker(BaseChecker):
         goal_stage = getattr(handler.task, "eval_goal_stage", None)
         if goal_stage is not None:
             target_stage = goal_stage - 1
-        just_finished = all_success & (handler.task.completed_stage_events == target_stage)
+        evaluation = getattr(handler.task, "dagger_inline_evaluation", None)
+        row_targets = target_stage if evaluation is None else torch.where(
+            evaluation.targets >= 0, evaluation.targets, target_stage
+        )
+        just_finished = all_success & (handler.task.completed_stage_events == row_targets)
         handler.task.stage_success[:] = just_finished
         handler.task.just_finished[:] = just_finished
 
@@ -983,6 +987,8 @@ class _ChairManChecker(BaseChecker):
             getattr(handler.task, "use_snapshot_curriculum", True)
         )
         success_to_save = all_success & ~just_finished & (stages <= 5)
+        if evaluation is not None:
+            success_to_save &= evaluation.targets < 0
         if not use_snapshot_curriculum:
             success_to_save = torch.zeros_like(success_to_save)
 

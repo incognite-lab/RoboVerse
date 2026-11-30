@@ -127,3 +127,101 @@ class StageSawtoothBeta:
             if comparison.get('drop') is not None:
                 values[f'stage_{stage}/success_drop'] = comparison['drop']
         return values
+
+
+class StageAdaptiveBeta:
+    """Control teacher exposure independently for each evaluated stage."""
+
+    mode = 'stage_adaptive'
+
+    def __init__(self, config, saved=None, start_step=0):
+        self.stages = range(int(config.get('dagger_target_stage', 4)) + 1)
+        self.start = float(config.get('beta_start', 1.))
+        self.end = float(config.get('beta_end', 0.))
+        self.cap = float(config.get('dagger_beta_exploration_cap', .85))
+        initial = float(config.get('dagger_beta_after_warmup', .65))
+        self.tolerance = float(config.get('dagger_beta_stage_tolerance', .1))
+        self.increase = float(config.get('dagger_beta_recovery_increment', .05))
+        self.decrease = float(config.get('dagger_beta_decrement', .15))
+        self.confirmations = int(config.get('dagger_beta_confirmations', 2))
+        self.min_attempts = int(config.get('dagger_beta_min_stage_attempts', 30))
+        warmup = int(config.get('dagger_teacher_warmup_steps', 5000))
+        if (not 0 <= self.end <= initial <= self.cap <= self.start <= 1
+                or not 0 < self.tolerance < 1
+                or not 0 < self.increase <= 1 or not 0 < self.decrease <= 1
+                or min(self.confirmations, self.min_attempts) < 1 or warmup < 0):
+            raise ValueError('Invalid stage-adaptive beta settings')
+        self.warmup_end = start_step + warmup
+        self.betas = [initial] * len(self.stages)
+        # A resumed simulator has a new snapshot bank. Re-establish its
+        # references before taking further decisions about teacher exposure.
+        self.reference = {}
+        self.trend = {}
+        self.streak = {}
+        self.last_measurement = {}
+        if saved:
+            if saved.get('mode') == self.mode:
+                self.betas = [min(self.start, max(self.end, float(value))) for value in saved['betas']]
+                if len(self.betas) != len(self.stages):
+                    raise ValueError('Stage beta checkpoint has a different number of stages')
+            elif saved.get('mode') == StageSawtoothBeta.mode:
+                self.betas = [min(self.start, max(self.end, float(saved['beta'])))] * len(self.stages)
+            else:
+                raise ValueError('Unsupported beta controller migration')
+            self.warmup_end = int(saved['warmup_end'])
+
+    def values(self, step):
+        if step < self.warmup_end:
+            return [self.start] * len(self.stages)
+        return [min(self.cap, value) for value in self.betas]
+
+    def reliable(self, row):
+        return (row['attempts'] >= self.min_attempts and row['capped_attempts'] == 0
+                and row['censored'] == 0)
+
+    def set_reference(self, rows):
+        for stage, row in rows.items():
+            if stage not in self.reference and self.reliable(row):
+                self.reference[stage] = row
+
+    @staticmethod
+    def _estimate(row):
+        # Jeffreys smoothing keeps a perfect small cohort from implying zero noise.
+        p = (row['successes'] + .5) / (row['attempts'] + 1)
+        return p, p * (1 - p) / (row['attempts'] + 2)
+
+    def observe(self, rows, measured_step):
+        for stage, row in rows.items():
+            teacher = self.reference.get(stage)
+            if measured_step <= self.last_measurement.get(stage, -1):
+                continue
+            self.last_measurement[stage] = measured_step
+            if teacher is None or not self.reliable(row):
+                self.streak[stage] = 0
+                continue
+            t, t_var = self._estimate(teacher)
+            s, s_var = self._estimate(row)
+            gap = t - s
+            old = self.trend.get(stage, gap)
+            trend = self.trend[stage] = .5 * (old + gap)
+            noise = .75 * math.sqrt(t_var + s_var)
+            direction = 0
+            if min(gap, trend) > self.tolerance + noise and old - gap < .03:
+                direction = 1
+            elif max(gap, trend) < self.tolerance - noise:
+                direction = -1
+
+            streak = self.streak.get(stage, 0)
+            streak = streak + direction if streak * direction > 0 else direction
+            if abs(streak) >= self.confirmations:
+                delta = self.increase if direction > 0 else -self.decrease
+                current = min(self.cap, self.betas[stage])
+                self.betas[stage] = min(self.cap, max(self.end, current + delta))
+                streak = 0
+            self.streak[stage] = streak
+
+    def replay_weights(self):
+        return [1. + 3. * max(0., min(1., 2. * self.trend.get(stage, 0.))) for stage in self.stages]
+
+    def state_dict(self):
+        return dict(mode=self.mode, warmup_end=self.warmup_end, betas=list(self.betas))

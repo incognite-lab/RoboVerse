@@ -133,6 +133,7 @@ class DaggerMetrics:
         self.episodes = self.successful_episodes = 0
         self.recent_episodes = self.recent_successful_episodes = 0
         self.steps = self.last_steps = 0
+        self.training_transitions = self.last_training_transitions = 0
         self.stored = self.last_stored = 0
         self.updates = self.last_updates = 0
         self.trained_samples = self.last_trained_samples = 0
@@ -159,9 +160,10 @@ class DaggerMetrics:
     def observe(self, dones, infos, stored, executed_expert, failure_masks=None):
         now = self.clock()
         dones = np.asarray(dones, dtype=bool)
-        self.stage_steps += 1
-        self.episode_steps += 1
+        self.stage_steps[:len(infos)] += 1
+        self.episode_steps[:len(infos)] += 1
         self.steps += 1
+        self.training_transitions += len(infos)
         self.stored += stored
         self.expert_steps += float(executed_expert)
         for env, info in enumerate(infos):
@@ -219,6 +221,14 @@ class DaggerMetrics:
         for stage in self.stages:
             self._enter(stage)
 
+    def restart_rows(self, rows, stages):
+        now = self.clock()
+        self.stages[rows] = stages
+        self.stage_steps[rows] = self.episode_steps[rows] = 0
+        self.entered_at[rows] = self.episode_at[rows] = now
+        for stage in stages:
+            self._enter(stage)
+
     def record_predictions(self, student_actions, expert_actions, low, high):
         error = student_actions - expert_actions
         self.predictions.append((np.mean(error ** 2), np.mean(np.abs(error)),
@@ -237,6 +247,8 @@ class DaggerMetrics:
             'Progress/trained_samples_this_session': self.trained_samples,
             'Speed/vector_steps_per_second': steps / interval,
             'Speed/transitions_per_second': steps * self.num_envs / interval,
+            'Speed/training_transitions_per_second': (
+                self.training_transitions - self.last_training_transitions) / interval,
             'Speed/stored_samples_per_second': (self.stored - self.last_stored) / interval,
             'Speed/gradient_updates_per_second': (self.updates - self.last_updates) / interval,
             'Speed/trained_samples_per_second': (self.trained_samples - self.last_trained_samples) / interval,
@@ -308,6 +320,7 @@ class DaggerMetrics:
             writer.add_scalar(tag, float(value), step)
         self.last_log = now
         self.last_steps, self.last_stored = self.steps, self.stored
+        self.last_training_transitions = self.training_transitions
         self.last_updates, self.last_trained_samples = self.updates, self.trained_samples
         self.last_expert_steps = self.expert_steps
         self.recent_counts.fill(0)

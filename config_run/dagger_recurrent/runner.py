@@ -22,7 +22,7 @@ from .inputs import IMU_BODY_NAME, RolloutState, StudentInputs
 from .student_net import ACTION_GROUP_SIZES, RecurrentVisionStudent
 from .evaluation import EvaluationBeta, evaluate_policy, evaluation_resets
 from .finetuning import VisualFineTuning
-from .stage_beta import StageSawtoothBeta, stage_measurement
+from .stage_beta import StageAdaptiveBeta, StageSawtoothBeta, stage_measurement
 from .stage_probe import StageProbeProcess
 
 try:
@@ -98,8 +98,9 @@ def validate_camera_config(metadata, config, *, strict=True):
 def train_dagger(config, base, env):
     device = _device()
     validate_action_layout(env)
-    stage_beta = config.get('beta_schedule') == 'stage_sawtooth'
-    target_stage = config.get('dagger_target_stage', 4 if stage_beta else None)
+    inline_beta = config.get('beta_schedule') == StageAdaptiveBeta.mode
+    stage_beta = config.get('beta_schedule') == StageSawtoothBeta.mode
+    target_stage = config.get('dagger_target_stage', 4 if stage_beta or inline_beta else None)
     if target_stage is not None and (isinstance(target_stage,bool) or not isinstance(target_stage,int)
                                      or not 0 <= target_stage <= 5):
         raise ValueError('dagger_target_stage must be an integer from 0 to 5')
@@ -200,7 +201,25 @@ def train_dagger(config, base, env):
         log.info('Visual augmentation enabled: clean replay, episode styles during rollout, '
                  'sequence styles during learning; settings={}',augmentation_settings())
     end_step = dagger_target_steps(config, start_step)
-    observation = env.reset()
+    inline = None
+    if inline_beta:
+        from .inline_evaluation import InlineStageEvaluation
+        if config.get('task', 'chairmanseparate') != 'chairmanseparate':
+            raise ValueError('stage_adaptive requires the ChairMan separate task')
+        runtime_settings = model_kwargs(config, student.num_joints)
+        for field in ('visual_batch_size', 'checkpoint_visual', 'visual_bfloat16'):
+            if f'dagger_new_{field}' in config:
+                setattr(student, field, runtime_settings[field])
+                metadata['model_kwargs'][field] = runtime_settings[field]
+        if student.visual_batch_size < 0:
+            raise ValueError('dagger_new_visual_batch_size must be nonnegative')
+        if student.visual_bfloat16 and torch.device(device).type == 'cuda':
+            if not torch.cuda.is_bf16_supported():
+                raise ValueError('dagger_new_visual_bfloat16 requires hardware BF16 support')
+            student.visual_encoder.to(memory_format=torch.channels_last)
+        adaptive = StageAdaptiveBeta(config, metadata.get('beta_controller'), start_step)
+        inline = InlineStageEvaluation(env, base.env.handler, student, adaptive, config)
+    observation = env.torch_reset() if inline else env.reset()
     state = RolloutState(student, env.num_envs)
     adapter = StudentInputs(base, env, device, camera_name, metadata["joint_names"],
                             image_size=image_size_from_config(config))
@@ -215,13 +234,25 @@ def train_dagger(config, base, env):
     minimum_ratio = float(config.get("dagger_min_train_sample_ratio", 1.))
     if not np.isfinite(minimum_ratio) or minimum_ratio < 0:
         raise ValueError("dagger_min_train_sample_ratio must be finite and nonnegative")
-    updates = max(updates, math.ceil(train_every * store_count * minimum_ratio / (batch_size * sequence_length)))
+    minimum_updates = math.ceil(train_every * store_count * minimum_ratio / (batch_size * sequence_length))
+    if not inline:
+        updates = max(updates, minimum_updates)
     log.info("Learner uses {} updates per collection block; trained/new positions={:.3f}",
-             updates, updates * batch_size * sequence_length / (train_every * store_count))
+             max(updates, minimum_updates), max(updates, minimum_updates) * batch_size * sequence_length
+             / (train_every * store_count))
     # Keep slots fixed throughout the run; resampling IDs each step would
     # create sequences made from unrelated environments.
-    selected = torch.randperm(env.num_envs, device=device)[:store_count]
-    selected_numpy = selected.cpu().numpy()
+    if inline:
+        # Keep replay slots ordered by role so collection skips a contiguous
+        # suffix during evaluation. Ensure slot zero is always available.
+        eval_stored = min(store_count - 1, round(store_count * inline.count / env.num_envs))
+        train_stored = min(inline.train_count, store_count - eval_stored)
+        selected = torch.cat((torch.randperm(inline.train_count, device=device)[:train_stored],
+                              torch.randperm(inline.count, device=device)[:store_count - train_stored]
+                              + inline.train_count))
+    else:
+        selected = torch.randperm(env.num_envs, device=device)[:store_count]
+    selected_numpy = selected.cpu().numpy() if not inline else None
     buffer = SequenceBuffer(
         capacity, store_count, image_shape, student.num_joints,
         (student.num_layers, student.hidden_size), device=device,
@@ -231,19 +262,27 @@ def train_dagger(config, base, env):
         demonstration_length=sequence_length + burn_in,
         demonstration_fraction=float(config.get("dagger_demonstration_fraction", .5)),
         demonstration_burn_in=burn_in,
+        sparse_slots=inline_beta,
     )
     anchor_fraction = float(config.get("dagger_teacher_anchor_fraction", 0.))
     if not 0 <= anchor_fraction < 1:
         raise ValueError("dagger_teacher_anchor_fraction must be in [0,1)")
-    anchors = selected[:max(1, math.ceil(store_count * anchor_fraction))] if anchor_fraction else selected[:0]
+    anchor_slots = train_stored if inline else store_count
+    anchors = selected[:max(1, math.ceil(anchor_slots * anchor_fraction))] if anchor_fraction else selected[:0]
     gated_beta = config.get("beta_schedule", "evaluation") == "evaluation"
-    if (not stage_beta and metadata.get('beta_controller', {}).get('mode') == StageSawtoothBeta.mode):
+    saved_mode = metadata.get('beta_controller', {}).get('mode')
+    if ((saved_mode == StageSawtoothBeta.mode and not (stage_beta or inline_beta))
+            or (saved_mode == StageAdaptiveBeta.mode and not inline_beta)):
         raise ValueError('Cannot change beta controller on resume; start a new run')
-    if stage_beta:
+    if inline:
+        controller = adaptive
+    elif stage_beta:
         controller = StageSawtoothBeta(config, metadata.get('beta_controller'), start_step)
     else:
         controller = EvaluationBeta(config, metadata.get('beta_controller'), start_step) if gated_beta else None
     def current_beta(step):
+        if inline:
+            return float(np.mean(controller.values(step)))
         return controller.beta_at_step(step) if controller is not None else beta_at_step(config, step)
     eval_every = int(config.get("dagger_eval_every", 500 if stage_beta else 5000 if gated_beta else 0))
     if (gated_beta or stage_beta) and eval_every <= 0:
@@ -304,7 +343,8 @@ def train_dagger(config, base, env):
         if controller is not None:
             # Evaluation may fail after env.step advanced next_step, before
             # the normal end-of-step beta update. Recovery must stay aligned.
-            controller.beta_at_step(next_step)
+            if not inline:
+                controller.beta_at_step(next_step)
             metadata['beta_controller'] = controller.state_dict()
         save_checkpoint(path, student, optimizer, next_step, metadata)
         if buffer.demonstrations_per_stage:
@@ -392,11 +432,129 @@ def train_dagger(config, base, env):
         if stage_beta:
             for name,value in controller.metrics(next_step).items():
                 writer.add_scalar(f'BetaControl/{name}',value,next_step)
+        if inline:
+            writer.add_scalar('Evaluation/active_envs', inline.count if inline.active else 0, next_step)
+            writer.add_scalar('Evaluation/student_envs',
+                              inline.count if inline.active and not inline.expert else 0, next_step)
+            priorities = adaptive.replay_weights()
+            for stage, value in enumerate(adaptive.values(next_step)):
+                writer.add_scalar(f'BetaControl/stage_{stage}/beta', value, next_step)
+                writer.add_scalar(f'BetaControl/stage_{stage}/replay_weight', priorities[stage], next_step)
         for name, value in health.items():
             writer.add_scalar(f'Health/{name}', value, next_step)
         for stage in range(6):
             writer.add_scalar(f'Replay/stage_{stage}_teacher_windows',
                               len(buffer.demonstrations.get(stage, [])), next_step)
+
+    if inline:
+        low = torch.as_tensor(env.action_space.low, device=device)
+        high = torch.as_tensor(env.action_space.high, device=device)
+        previous_stages = torch.full((env.num_envs,), -1, dtype=torch.long, device=device)
+        teacher_owner = torch.zeros_like(previous_stages, dtype=torch.bool)
+        beta_values = torch.full((env.NUM_POLICY_STAGES,), adaptive.start, device=device)
+        last_betas = None
+        collection_frames = 0
+        log.info('Inline evaluation: {} reserved only during probes; {} train throughout',
+                 inline.count, inline.train_count)
+
+    @torch.no_grad()
+    def collect_inline(step, observation):
+        nonlocal last_betas
+        if inline.maybe_start(student, step):
+            observation = env.torch_reset(inline.ids)
+            state.reset_rows(inline.slots)
+            log.info('Inline {} evaluation at step {} with groups {}',
+                     'teacher' if inline.expert else 'student', step, list(inline.groups))
+
+        count = inline.train_count if inline.active else env.num_envs
+        slots = selected[:train_stored] if inline.active else selected
+        with metrics.measure('camera_and_inputs'):
+            values = adapter.read(state.previous_actions)
+        with metrics.measure('inference_and_actions'):
+            stages = env.get_current_stages_torch()
+            expert = teacher.predict_torch(observation, deterministic=True)
+            student.eval()
+            images = values[0][:count].float().div_(255).contiguous()
+            if rollout_augmentation is not None:
+                images = rollout_augmentation.rollout(images, state.reset_mask[:count], inplace=True,
+                                                     total_envs=env.num_envs)
+            proposed, hidden = student(images, *(value[:count] for value in values[1:]),
+                                       hidden=state.hidden[:, :count], reset_mask=state.reset_mask[:count])
+            current = adaptive.values(step)
+            if current != last_betas:
+                beta_values[:len(current)].copy_(torch.as_tensor(current, device=device))
+                last_betas = current
+            # Keep control for a whole stage segment, then draw again on
+            # a stage transition or a reset (including resets to the same stage).
+            entered = state.reset_mask | (stages != previous_stages)
+            if step == adaptive.warmup_end:
+                entered.fill_(True)
+            teacher_owner.copy_(torch.where(entered, torch.rand(env.num_envs, device=device) < beta_values[stages],
+                                            teacher_owner))
+            previous_stages.copy_(stages)
+            teacher_owner[anchors] = True
+            actions = torch.where(teacher_owner[:count, None], expert[:count], proposed)
+            if inline.active:
+                if inline.expert:
+                    eval_actions = expert[inline.slots]
+                    eval_hidden = state.hidden[:, inline.slots]
+                else:
+                    eval_actions, eval_hidden = inline.policy(
+                        values[0][inline.slots].float().div_(255),
+                        *(value[inline.slots] for value in values[1:]),
+                        hidden=state.hidden[:, inline.slots], reset_mask=state.reset_mask[inline.slots])
+                actions = torch.cat((actions, eval_actions))
+                hidden = torch.cat((hidden, eval_hidden), dim=1)
+            if not (torch.isfinite(actions).all() & torch.isfinite(expert).all()
+                    & torch.isfinite(proposed).all()):
+                raise FloatingPointError('Non-finite inline rollout action; simulator was not stepped')
+            actions = actions.clamp(low, high)
+            if (step + 1) % log_every == 0:
+                metrics.record_predictions(proposed.cpu().numpy(), expert[:count].cpu().numpy(),
+                                           env.action_space.low, env.action_space.high)
+        with metrics.measure('buffer_store'):
+            buffer.add(tuple(value.index_select(0, slots) for value in values), expert.index_select(0, slots),
+                       state.hidden.index_select(1, slots), state.reset_mask.index_select(0, slots))
+            buffer.record_demonstrations(stages.index_select(0, slots), teacher_owner.index_select(0, slots))
+        with metrics.measure('env_step'):
+            observation, _, dones, events = env.torch_step(actions, track_action_history=True)
+            state.after_step(hidden, actions, dones)
+
+        after = events['stage_after']
+        before, after, completed, done, success, timeout, owner = torch.stack(
+            (stages, after, events['completed_stage'], dones, events['task_success'],
+             events['timeout'], teacher_owner)).cpu().numpy()
+        infos = [dict(stage_before=before[i], stage_after=after[i], completed_stage=completed[i],
+                      is_success=success[i], **{'TimeLimit.truncated': timeout[i] and not success[i]})
+                 for i in range(count)]
+        metrics.observe(done[:count], infos, len(slots), owner[:count].mean())
+        if inline.active:
+            expert_probe = inline.expert
+            rows = inline.observe(done[inline.slots].astype(bool), success[inline.slots].astype(bool), step + 1)
+            if rows is not None:
+                measured = inline.start_step
+                with (save_dir / 'training_evaluations.jsonl').open('a', encoding='utf-8') as stream:
+                    for stage, row in rows.items():
+                        group = 'prefix' if stage == -1 else f'stage_{stage}'
+                        kind = 'teacher' if expert_probe else 'student'
+                        writer.add_scalar(f'Evaluation/{kind}_{group}/policy_step', measured, step + 1)
+                        for key, value in row.items():
+                            if value is not None:
+                                writer.add_scalar(f'Evaluation/{kind}_{group}/{key}', value, step + 1)
+                        stream.write(json.dumps(dict(step=measured, result_step=step + 1, policy=kind,
+                                                     stage=None if stage == -1 else stage, **row)) + '\n')
+                stage_rows = {stage: row for stage, row in rows.items() if stage >= 0}
+                if expert_probe:
+                    adaptive.set_reference(stage_rows)
+                else:
+                    adaptive.observe(stage_rows, measured)
+                    buffer.stage_priority = torch.tensor(adaptive.replay_weights(), device=buffer.storage_device)
+                observation = env.torch_reset(inline.ids)
+                state.reset_rows(inline.slots)
+                metrics.restart_rows(inline.slots, env.get_current_stages()[inline.slots])
+                log.info('Inline evaluation completed at step {} for weights from step {}; beta={}',
+                         step + 1, measured, adaptive.values(step + 1))
+        return observation, len(slots)
 
     log.info("Recurrent DAgger: {}..{}, sequence={} + burn-in={}, batch={} sequences, replay={:.1f} MiB on {}",
              start_step, end_step, sequence_length, burn_in, batch_size, buffer.storage_bytes / 2**20,
@@ -404,49 +562,56 @@ def train_dagger(config, base, env):
     try:
         if stage_beta and controller.reference is None and next_step >= controller.warmup_end:
             observation,state = capture_stage_reference()
-        if not stage_beta and config.get('dagger_teacher_baseline', False):
+        if not stage_beta and not inline and config.get('dagger_teacher_baseline', False):
             baseline, observation, state = independent_evaluation(expert=True)
             if baseline['success_rate'] < float(config.get('dagger_teacher_min_success', .01)):
                 raise RuntimeError("Teacher baseline failed; inspect training_evaluations.jsonl before distillation")
         for step in range(start_step, end_step):
-            beta = current_beta(step)
-            with metrics.measure("camera_and_inputs"):
-                values = adapter.read(state.previous_actions)
-            with metrics.measure("inference_and_actions"):
-                student.eval()
-                with torch.no_grad():
-                    expert = teacher.predict(observation, deterministic=True)
-                    images = values[0].float().div_(255).contiguous()
-                    if rollout_augmentation is not None:
-                        images = rollout_augmentation.rollout(images,state.reset_mask,inplace=True)
-                    prediction, hidden = student(images, *values[1:],
-                                                 hidden=state.hidden, reset_mask=state.reset_mask)
-                proposed = prediction.cpu().numpy()
-                if not np.isfinite(proposed).all() or not np.isfinite(expert).all():
-                    raise FloatingPointError("Non-finite student/teacher action; simulator was not stepped")
-                metrics.record_predictions(proposed, expert, env.action_space.low, env.action_space.high)
-                execute_expert = torch.rand(env.num_envs, device=device) < beta
-                execute_expert[anchors] = True
-                mask = execute_expert.cpu().numpy()
-                actions = np.clip(np.where(mask[:, None], expert, proposed),
-                                  env.action_space.low, env.action_space.high)
-            with metrics.measure("buffer_store"):
-                buffer.add(tuple(value.index_select(0, selected) for value in values),
-                           torch.as_tensor(expert, device=device).index_select(0, selected),
-                           state.hidden.index_select(1, selected), state.reset_mask.index_select(0, selected))
-                get_stages = getattr(env, 'get_current_stages_torch', None)
-                stages = (get_stages().index_select(0, selected) if get_stages is not None
-                          else env.get_current_stages()[selected_numpy])
-                buffer.record_demonstrations(stages, execute_expert.index_select(0, selected))
-            with metrics.measure("env_step"):
-                observation, rewards, dones, infos = env.step(actions)
-                state.after_step(hidden, actions, dones)
-            metrics.observe(dones, infos, store_count, float(mask.mean()))
+            if inline:
+                observation, stored = collect_inline(step, observation)
+                collection_frames += stored
+            else:
+                beta = current_beta(step)
+                with metrics.measure("camera_and_inputs"):
+                    values = adapter.read(state.previous_actions)
+                with metrics.measure("inference_and_actions"):
+                    student.eval()
+                    with torch.no_grad():
+                        expert = teacher.predict(observation, deterministic=True)
+                        images = values[0].float().div_(255).contiguous()
+                        if rollout_augmentation is not None:
+                            images = rollout_augmentation.rollout(images,state.reset_mask,inplace=True)
+                        prediction, hidden = student(images, *values[1:],
+                                                     hidden=state.hidden, reset_mask=state.reset_mask)
+                    proposed = prediction.cpu().numpy()
+                    if not np.isfinite(proposed).all() or not np.isfinite(expert).all():
+                        raise FloatingPointError("Non-finite student/teacher action; simulator was not stepped")
+                    metrics.record_predictions(proposed, expert, env.action_space.low, env.action_space.high)
+                    execute_expert = torch.rand(env.num_envs, device=device) < beta
+                    execute_expert[anchors] = True
+                    mask = execute_expert.cpu().numpy()
+                    actions = np.clip(np.where(mask[:, None], expert, proposed),
+                                      env.action_space.low, env.action_space.high)
+                with metrics.measure("buffer_store"):
+                    buffer.add(tuple(value.index_select(0, selected) for value in values),
+                               torch.as_tensor(expert, device=device).index_select(0, selected),
+                               state.hidden.index_select(1, selected), state.reset_mask.index_select(0, selected))
+                    get_stages = getattr(env, 'get_current_stages_torch', None)
+                    stages = (get_stages().index_select(0, selected) if get_stages is not None
+                              else env.get_current_stages()[selected_numpy])
+                    buffer.record_demonstrations(stages, execute_expert.index_select(0, selected))
+                with metrics.measure("env_step"):
+                    observation, rewards, dones, infos = env.step(actions)
+                    state.after_step(hidden, actions, dones)
+                metrics.observe(dones, infos, store_count, float(mask.mean()))
             if (step + 1) % train_every == 0 and buffer.filled_steps >= sequence_length + burn_in:
+                block_updates = updates
+                if inline:
+                    block_updates = max(updates, math.ceil(collection_frames * minimum_ratio / (batch_size * sequence_length)))
                 with metrics.measure("student_updates"):
                     losses = []
-                    for update in range(updates):
-                        inspect = update == updates - 1
+                    for update in range(block_updates):
+                        inspect = update == block_updates - 1
                         student.collect_diagnostics = inspect
                         losses.append(train_sequence_step(student, optimizer, buffer, batch_size,
                                                           sequence_length, burn_in, grad_clip,
@@ -463,6 +628,8 @@ def train_dagger(config, base, env):
                         raise RuntimeError("Encoder and GRU gradients vanished for three learning blocks; stopping collapsed training")
                 metrics.record_updates(losses, batch_size * sequence_length)
                 writer.add_scalar("DAgger/MSE_Loss", float(np.mean(losses)), step + 1)
+            if inline and (step + 1) % train_every == 0:
+                collection_frames = 0
             next_step = step + 1
             if stage_beta and controller.reference is None and next_step >= controller.warmup_end:
                 observation,state = capture_stage_reference()
@@ -476,7 +643,7 @@ def train_dagger(config, base, env):
                 prefix_every = int(config.get('dagger_prefix_eval_every',2500))
                 if prefix_every > 0 and (next_step-controller.warmup_end) % prefix_every == 0:
                     _,observation,state = independent_evaluation()
-            elif not stage_beta and eval_every > 0 and next_step % eval_every == 0:
+            elif not stage_beta and not inline and eval_every > 0 and next_step % eval_every == 0:
                 result, observation, state = independent_evaluation()
                 if controller is not None:
                     controller.observe(result, next_step)
@@ -501,6 +668,8 @@ def train_dagger(config, base, env):
         finally:
             hardware.close()
             writer.close()
+            if inline:
+                inline.close()
             if probe_worker is not None:
                 probe_worker.close()
 

@@ -150,15 +150,15 @@ class StageBetaTest(unittest.TestCase):
     def test_cluster_configs_use_identical_controller_settings(self):
         import yaml
         directory = Path(__file__).resolve().parents[1]/'configs/chairman_separate'
-        names = ('train_dagger', 'train_dagger_l40_400', 'train_dagger_cluster_l40',
-                 'train_dagger_rtx3060_profiled')
+        names = ('train_dagger_l40_400', 'train_dagger_cluster_l40', 'load_and_train_dagger_l40_400')
         configs = [yaml.safe_load((directory/(name+'.yaml')).read_text()) for name in names]
         keys = ('beta_schedule', 'beta_start', 'beta_end', 'dagger_target_stage',
                 'dagger_teacher_warmup_steps', 'dagger_eval_every', 'dagger_eval_episodes',
                 'dagger_eval_max_steps', 'dagger_stage_eval_num_envs', 'dagger_prefix_eval_every')
         for key in keys + tuple(k for k in configs[0] if k.startswith('dagger_beta_')):
             self.assertTrue(all(c[key] == configs[0][key] for c in configs), key)
-        self.assertEqual(configs[0]['beta_schedule'], 'stage_sawtooth')
+        self.assertEqual(configs[0]['beta_schedule'], 'stage_adaptive')
+        self.assertEqual(configs[0]['dagger_stage_eval_num_envs'], 50)
 
 
 class StageProbeEnvironment(FakeEnvironment):

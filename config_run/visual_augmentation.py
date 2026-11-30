@@ -142,14 +142,20 @@ class VisualAugmentation:
     def sequence(self, images, *, inplace=False):
         return self.apply(images,self.sample(images.shape[0]),inplace=inplace)
 
-    def rollout(self, images, reset_mask, *, inplace=False, force=False):
-        if self.episode_parameters is None or len(self.episode_parameters.enabled)!=images.shape[0]:
-            self.episode_parameters = self.sample(images.shape[0], force=force)
+    def rollout(self, images, reset_mask, *, inplace=False, force=False, total_envs=None):
+        count = images.shape[0]
+        total_envs = count if total_envs is None else total_envs
+        if self.episode_parameters is None or len(self.episode_parameters.enabled) != total_envs:
+            self.episode_parameters = self.sample(total_envs, force=force)
         else:
             indices = torch.as_tensor(reset_mask,device='cpu',dtype=torch.bool).nonzero().flatten()
             if len(indices):
                 self.episode_parameters.replace(indices,self.sample(len(indices), force=force))
-        return self.apply(images,self.episode_parameters,inplace=inplace)
+        parameters = self.episode_parameters
+        if count < total_envs:
+            parameters = AugmentationParameters(*(getattr(parameters, field.name)[:count]
+                                                  for field in fields(parameters)))
+        return self.apply(images,parameters,inplace=inplace)
 
     def state_dict(self):
         # Episodes restart on simulator resume; preserve future sampling/noise RNG.

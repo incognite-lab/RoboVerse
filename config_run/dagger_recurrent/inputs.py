@@ -75,9 +75,16 @@ class RolloutState:
         self.reset_mask = torch.ones(num_envs, dtype=torch.bool, device=self.hidden.device)
 
     def after_step(self, hidden, executed_actions, dones):
-        mask = torch.as_tensor(np.asarray(dones), device=self.hidden.device, dtype=torch.bool)
+        if not isinstance(dones, torch.Tensor):
+            dones = np.asarray(dones)
+        mask = torch.as_tensor(dones, device=self.hidden.device, dtype=torch.bool)
         self.hidden = hidden.detach().masked_fill(mask.view(1, -1, 1), 0)
         self.previous_actions = torch.as_tensor(
             executed_actions, device=self.hidden.device, dtype=torch.float32
         ).clone().masked_fill(mask[:, None], 0)
         self.reset_mask = mask
+
+    def reset_rows(self, rows):
+        self.hidden[:, rows] = 0
+        self.previous_actions[rows] = 0
+        self.reset_mask[rows] = True

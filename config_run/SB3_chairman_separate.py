@@ -238,8 +238,8 @@ class StableBaseline3VecEnv(_MultiEnv):
             history = self.policy_action_history[name]
             history[:, 1].copy_(history[:, 0])
             history[:, 0].copy_(controlled.detach())
-            if done is not None and done.any():
-                history[done] = 0.0
+            if done is not None:
+                history.masked_fill_(done[:, None, None], 0.)
 
     def compose_actions_torch(self, actions):
         missing = set(POLICY_NAMES) - set(actions)
@@ -286,9 +286,13 @@ class StableBaseline3VecEnv(_MultiEnv):
         self._update_action_history(policy_actions, done)
         return rewards
 
-    def torch_reset(self):
-        observation = super().torch_reset()
-        for history in self.policy_action_history.values(): history.zero_()
+    def torch_reset(self, env_ids=None):
+        observation = super().torch_reset(env_ids)
+        for history in self.policy_action_history.values():
+            if env_ids is None:
+                history.zero_()
+            else:
+                history.index_fill_(0, env_ids, 0.)
         return observation
 
     def reset(self):
@@ -317,8 +321,12 @@ class StableBaseline3VecEnv(_MultiEnv):
                 history[done_t] = 0.0
         return observation, rewards, dones, infos
 
-    def torch_step(self, actions):
+    def torch_step(self, actions, *, track_action_history=False):
         observation, reward, done, metadata = super().torch_step(actions)
+        if track_action_history:
+            self._update_action_history(
+                {name: actions[:, indices] for name, indices in self.policy_action_indices.items()}, done
+            )
         metadata["task_reward"] = reward
         metadata["raw_reward_terms"] = getattr(self.env.env.handler.task, "last_raw_reward_terms", {})
         return observation, reward, done, metadata

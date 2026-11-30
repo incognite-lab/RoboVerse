@@ -51,6 +51,7 @@ class RecurrentVisionStudent(nn.Module):
         checkpoint_visual: bool = True,
         architecture_version: int = 2,
         visual_normalization: str | None = None,
+        visual_bfloat16: bool = False,
     ):
         super().__init__()
         if min(num_joints, hidden_size, num_layers, proprio_embedding_size) <= 0:
@@ -62,6 +63,7 @@ class RecurrentVisionStudent(nn.Module):
             raise ValueError("visual_batch_size must be nonnegative (0 means no chunking)")
         self.visual_batch_size = visual_batch_size
         self.checkpoint_visual = checkpoint_visual
+        self.visual_bfloat16 = visual_bfloat16
         if architecture_version not in (1, 2):
             raise ValueError("Unsupported recurrent architecture_version")
         self.architecture_version = architecture_version
@@ -203,13 +205,17 @@ class RecurrentVisionStudent(nn.Module):
         # Bound peak encoder memory independently of env/sequence batch size.
         chunk_size = self.visual_batch_size or rgb.shape[0]
         visual_chunks = []
-        for chunk in rgb.split(chunk_size):
-            normalized = (chunk - self.image_mean) / self.image_std
-            if self.visual_batch_size and self.checkpoint_visual and self.training and torch.is_grad_enabled():
-                encoded = checkpoint(self.visual_encoder, normalized, use_reentrant=False)
-            else:
-                encoded = self.visual_encoder(normalized)
-            visual_chunks.append(encoded)
+        use_bfloat16 = self.visual_bfloat16 and rgb.is_cuda
+        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_bfloat16):
+            for chunk in rgb.split(chunk_size):
+                normalized = (chunk - self.image_mean) / self.image_std
+                if use_bfloat16:
+                    normalized = normalized.to(dtype=torch.bfloat16, memory_format=torch.channels_last)
+                if self.visual_batch_size and self.checkpoint_visual and self.training and torch.is_grad_enabled():
+                    encoded = checkpoint(self.visual_encoder, normalized, use_reentrant=False)
+                else:
+                    encoded = self.visual_encoder(normalized)
+                visual_chunks.append(encoded.float())
         visual = self.visual_norm(torch.cat(visual_chunks, dim=0))
         proprio = torch.cat((joint_positions, joint_velocities, imu, previous_actions), dim=-1)
         proprio = self.proprio_norm(self.proprio_encoder((proprio - self.proprio_mean) / self.proprio_std))

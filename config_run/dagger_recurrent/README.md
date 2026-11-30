@@ -93,8 +93,8 @@ GRU se loguje jako `Recurrent/buffer_total_mib`.
 
 ## Stabilní trénink v2 a ověření
 
-Standardní konfigurace používají nový adresář `dagger_separate_stable_v2`
-(pro L40 `dagger_separate_l40_stable_v2_640x360`). Začni přes
+Standardní konfigurace zapisuje do adresáře `dagger_separate_stable_v2`.
+Profily L40/L40S s inline evaluací mají vlastní výstupní adresáře. Začni přes
 `train_dagger_new`, nikoli obnovením vah starého zkolabovaného modelu.
 Teacher se načítá z manifestu; `model_final.zip` má v použitém bundle
 5 000 000 000 trénovacích vzorků a je pozdější než číslované checkpointy.
@@ -116,7 +116,7 @@ Teacher se načítá z manifestu; `model_final.zip` má v použitém bundle
 - `reset_to_stage0: false` a `use_snapshot_curriculum: true` dovolují obnovovat
   pokročilé fáze. Snapshot musí být dostupný; samy tyto volby nevytvoří
   kvalitní demonstraci fáze, kterou teacher nezvládá.
-- `beta_schedule: stage_sawtooth` je nyní ve všech čtyřech train configách.
+- `beta_schedule: stage_sawtooth` používají základní a RTX 3060 tréninkové konfigurace.
   `dagger_target_stage: 4` znamená stages 0–4 **včetně**: dokončení stage 4
   ukončí úspěšnou epizodu, stage 5 se do curriculum nevybírá. Eval configy mají
   stejný cíl. Šest souborů teacherových politik se stále načítá jako celek.
@@ -150,6 +150,43 @@ Tyto lokální stage probes měří schopnost provést fázi ze snapshotu. Úsp�
 souvislého průchodu 0–4 ověřuje zvlášť prefixová evaluace; úspěch jednotlivých
 stages jej sám nedokazuje. Hodnoty 30/32 a tolerance 0,1 jsou praktické nastavení,
 nikoli statistická záruka. Chráněných 25 % teacherových slotů zůstává i při beta=0.
+
+Konfigurace `train_dagger_l40_400` a `train_dagger_cluster_l40` používají
+`beta_schedule: stage_adaptive`. V jedné scéně běží 400 prostředí. Při
+evaluaci posledních 50 prostředí převezme zmrazená politika a zbývajících
+350 dál sbírá data i aktualizuje studenta. Kvóty jsou rozdělené předem
+mezi jednotlivé fáze, případně i průchod 0–4. Po vyhodnocení se evaluační
+skupina resetuje zpět do tréninku. Replay neukládá evaluační pozorování
+a při vzorkování nepřekračuje mezery vzniklé evaluací.
+
+Každá fáze má svoji betu. Po warmupu začíná na 0,65. O snížení nebo zvýšení
+rozhodují dvě konzistentní měření čistého studenta vůči teacherovi s ohledem
+na velikost vzorku a trend. Vyšší prioritu v části online replaye dostávají
+fáze, v nichž student zaostává. Teacher či student drží řízení do změny fáze
+nebo do resetu epizody. Vybraná prostředí pro teacherovy demonstrace
+zůstávají dostupná průběžně. Po obnovení běhu se zachová beta pro každou fázi
+a na nově vytvořené scéně se znovu změří teacherova reference.
+
+Profil L40/L40S nechává RGB v rozlišení 640×360. Používá BF16 ve vizuálním
+encoderu, FP32 ve zbytku studenta a přibližně 11,9 GiB CUDA replaye
+(96 ukládaných slotů × 192 kroků). Běh s `train_dagger_cluster_l40` používá
+`FastPathTracer`, `train_dagger_l40_400` zachovává `RefPathTracer`. Velikost
+replaye je jen jedna část celkové paměti GPU. Propustnost a rezervu GPU
+na cílové kartě lze změřit i během inline evaluace. Pro Nyx použij verze
+Genesis a Nyx uvedené v `pyproject.toml`.
+
+```bash
+python config_run/profile_dagger.py --config chairman_separate/train_dagger_cluster_l40 \
+  --steps 2000 --inline-eval-warmup 100 --visual-batch-size 64
+```
+
+Stejný profil lze spustit s encoderovou dávkou 32, 64 a 96. Porovnej
+`Speed/training_transitions_per_second`,
+`Speed/trained_samples_per_second` a `GPU/device_memory_used_mib`
+při `Evaluation/active_envs = 50`. `Evaluation/student_envs` odlišuje
+studentské měření od teacherovy reference. Kroky, kdy vyšel výsledek, mohou být
+pozdější než krok snapshotu vah. V `training_evaluations.jsonl` jsou oba
+údaje jako `result_step` a `step`.
 
 TensorBoard odděluje `Evaluation/teacher/*`, `Evaluation/student/*`,
 `Health/*`, `Replay/stage_N_teacher_windows` a `Student/trained_to_stored_ratio`.

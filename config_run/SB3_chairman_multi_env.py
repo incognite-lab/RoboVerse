@@ -551,11 +551,14 @@ class StableBaseline3VecEnv(_ChairmanVecEnv):
         self._update_reach_waypoint_visualization()
         self._update_center_of_mass_visualization()
 
-    def torch_reset(self) -> torch.Tensor:
+    def torch_reset(self, env_ids=None) -> torch.Tensor:
         """Reset and return a GPU observation for MultiPPOTrainer."""
-        obs, _ = self.env.reset()
-        self._reset_motion_state_torch()
-        self.timesteps.zero_()
+        obs, _ = self.env.reset() if env_ids is None else self.env.reset(env_ids=env_ids)
+        self._reset_motion_state_torch(env_ids)
+        if env_ids is None:
+            self.timesteps.zero_()
+        else:
+            self.timesteps.index_fill_(0, env_ids, 0.)
         self._update_debug_visualizations()
         return self.add_extra_to_obs_torch(obs)
 
