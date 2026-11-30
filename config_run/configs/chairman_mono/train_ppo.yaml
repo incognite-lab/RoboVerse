@@ -1,0 +1,33 @@
+# Společná nastavení simulace a odměny jsou v common.yaml.
+train_or_eval: train
+num_envs: 4000
+reset_to_stage0: false
+use_snapshot_curriculum: true
+snapshot_save_probability: 0.1
+
+total_timesteps: 5_000_000_000
+model_save_path: ./config_run/output/ppo_models_mono
+model_save_freq: 50_000_000
+n_steps: 64
+batch_size: 16000
+n_epochs: 4
+gamma: 0.995
+gae_lambda: 0.97
+learning_rate: 0.0003
+learning_schedule: linear
+final_learning_rate: 0.0
+clip_range: 0.2
+ent_coef: 0.002
+vf_coef: 0.5
+max_grad_norm: 0.5
+target_kl: 0.02
+normalize_advantage: true
+log_std_init: -1.0
+# Při 396 vstupech a 34 akcích má mono stejný počet parametrů jako
+# součet šesti modelů z chairman_separate/train_ppo:
+# actor 219 844 (včetně log_std), critic 288 518, celkem 508 362.
+net_arch_pi: [343, 200, 63]
+net_arch_vf: [429, 240, 62]
+
+# Hodnoty z common.yaml lze přepsat po jednotlivých složkách.
+# reward_weights: {TerminationCfg: -10.0}

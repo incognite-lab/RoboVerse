@@ -90,7 +90,7 @@ class StageDiagnostics:
             ))
 
 
-def save_stage_diagnostics(report, output, prefix, num_stages=6):
+def save_stage_diagnostics(report, output, prefix, num_stages=6, *, title="ChairMan separate"):
     """Write raw attempt data, summary counts and one diagnostic figure per stage."""
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
@@ -138,7 +138,7 @@ def save_stage_diagnostics(report, output, prefix, num_stages=6):
         log.warning("matplotlib is unavailable; stage diagnostics CSVs were saved")
         return
     for stage, entries in enumerate(by_stage):
-        _stage_figure(plt, report, stage, entries, output / f"{prefix}_stage_{stage}_diagnostics.png")
+        _stage_figure(plt, report, stage, entries, output / f"{prefix}_stage_{stage}_diagnostics.png", title)
     log.info("Saved stage diagnostics to {} ({} stage attempts)", output, len(attempts))
 
 
@@ -157,7 +157,7 @@ def _percentile(values, quantile):
     return float(np.percentile(values, quantile)) if values else None
 
 
-def _stage_figure(plt, report, stage, entries, path):
+def _stage_figure(plt, report, stage, entries, path, title):
     from matplotlib.ticker import PercentFormatter
 
     figure, axes = plt.subplots(2, 3, figsize=(16, 8), constrained_layout=True)
@@ -264,7 +264,7 @@ def _stage_figure(plt, report, stage, entries, path):
     for axis in (distances, positions, progress, times, goal):
         axis.grid(alpha=.2)
     name = f" · {STAGE_NAMES[stage]}" if stage < len(STAGE_NAMES) else ""
-    figure.suptitle(f"ChairMan separate  |  Stage {stage}{name}", fontsize=16, fontweight="bold")
+    figure.suptitle(f"{title}  |  Stage {stage}{name}", fontsize=16, fontweight="bold")
     figure.savefig(path, dpi=130)
     plt.close(figure)
 

@@ -1,0 +1,13 @@
+train_or_eval: eval
+num_envs: 100
+# 1–5 načte snapshot fáze z config_run/snapshots_chair.
+eval_start_stage: 0
+# Stejný cíl jako v chairman_separate/eval_ppo. Hodnota 6 dokončí celou úlohu.
+eval_goal_stage: 5
+load_model_path: null  # Cesta k adresáři běhu nebo souboru model_final.zip.
+# load_model_checkpoint: 50000000
+eval_checkpoint_stride: 10
+eval_episodes: 100
+eval_max_steps: 6000
+eval_count_timeouts_as_failures: true
+# eval_output_dir: ./config_run/output/eval_chairman_mono

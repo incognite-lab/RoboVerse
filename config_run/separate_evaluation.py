@@ -152,7 +152,7 @@ def legacy_checkpoint_step(path, fallback):
     return fallback
 
 
-def save_stage_plots(rows, output, prefix, xlabel, num_stages=6):
+def save_stage_plots(rows, output, prefix, xlabel, num_stages=6, *, title="ChairMan separate"):
     import matplotlib.pyplot as plt
     from matplotlib.ticker import PercentFormatter
     for stage in range(num_stages):
@@ -160,7 +160,7 @@ def save_stage_plots(rows, output, prefix, xlabel, num_stages=6):
         axis.plot([row["x_step"] for row in rows],
                   [row[f"stage_{stage}_episode_success_rate"] for row in rows], marker="o")
         axis.set(xlabel=xlabel, ylabel="Episodes completing stage (%)", ylim=(-.02, 1.02),
-                 title=f"ChairMan separate — Stage {stage} success rate")
+                 title=f"{title} — Stage {stage} success rate")
         axis.yaxis.set_major_formatter(PercentFormatter(1.0))
         axis.grid(True, alpha=.3)
         figure.tight_layout()
@@ -168,7 +168,7 @@ def save_stage_plots(rows, output, prefix, xlabel, num_stages=6):
         plt.close(figure)
 
 
-def save_evaluation(rows, output, prefix, xlabel, num_stages=6):
+def save_evaluation(rows, output, prefix, xlabel, num_stages=6, *, title="ChairMan separate"):
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     rows = sorted(rows, key=lambda row: row["x_step"])
@@ -179,7 +179,7 @@ def save_evaluation(rows, output, prefix, xlabel, num_stages=6):
         writer.writerows(rows)
     try:
         import matplotlib.pyplot as plt
-        save_stage_plots(rows, output, prefix, xlabel, num_stages)
+        save_stage_plots(rows, output, prefix, xlabel, num_stages, title=title)
         for key, label, suffix in (("mean_reward", "Average reward", "reward"),
                                    ("success_rate", "Success rate", "success"),
                                    ("mean_length", "Average episode length", "length")):
@@ -189,7 +189,7 @@ def save_evaluation(rows, output, prefix, xlabel, num_stages=6):
             if key == "success_rate" and goal_stage is not None:
                 goal = f"reach stage {goal_stage}" if goal_stage < 6 else "complete the whole task"
                 label = f"{label} ({goal})"
-            axis.set(xlabel=xlabel, ylabel=label, title=f"ChairMan separate — {label}")
+            axis.set(xlabel=xlabel, ylabel=label, title=f"{title} — {label}")
             axis.grid(True, alpha=.3)
             figure.tight_layout()
             figure.savefig(output / f"{prefix}_{suffix}_plot.png")

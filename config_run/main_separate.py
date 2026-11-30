@@ -227,7 +227,7 @@ def evaluate(config, env, video=False):
              len(finished_returns), mean_return, success_rate)
 
 def main():
-    config_name = sys.argv[1] if len(sys.argv) == 2 else "chairman_separate/eval_dagger_video"
+    config_name = sys.argv[1] if len(sys.argv) == 2 else "chairman_separate/eval_ppo_video"
     if len(sys.argv) > 2: raise SystemExit("Usage: python config_run/main_separate.py [config/name]")
     config = load_config_from_yaml(config_name)
     if "dagger_torch_threads" in config:

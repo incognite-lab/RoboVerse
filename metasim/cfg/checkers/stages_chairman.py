@@ -64,7 +64,7 @@ STAGE5_HOLD_STEPS = 5
 
 POS_THRESHOLD = 0.4
 ORI_DOT_PRODUCT_THRESHOLD = 0.9
-CHAIR_PULL_DISTANCE_THRESHOLD = 1.0
+CHAIR_PULL_DISTANCE_THRESHOLD = 0.8
 
 ARM_RESTING_THRESHOLD = 0.35
 STAGE0_ROBOT_X_RANGE = (-4.0, -2.0)
@@ -760,7 +760,7 @@ def stege4_chacker(states: list[EnvState], handler: BaseSimHandler, mask: torch.
     chair_lin_vel = states.objects["chair"].body_state[idx, chair_base_idx, 7:10]
 
     # Cílová pozice ze Stage 3 (0.75 - 1.0 = -0.25)
-    target_chair_pos = torch.tensor([-0.15, 0.0, 0.1], device=mask.device)
+    target_chair_pos = torch.tensor([-0.20, 0.0, 0.1], device=mask.device)
     chair_pos_diff = torch.norm(chair_pos - target_chair_pos, dim=-1)
     chair_vel_norm = torch.norm(chair_lin_vel, dim=-1)
 

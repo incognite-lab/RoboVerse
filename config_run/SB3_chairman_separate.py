@@ -41,9 +41,8 @@ class PolicySpaceEnv(gym.Env):
             "PolicySpaceEnv is space-only; SeparatePPOTrainer owns stepping"
         )
 
-class StableBaseline3VecEnv(_MultiEnv):
-    """Partition one physical action into six independently trained policies."""
-    POLICY_NAMES = POLICY_NAMES
+class ChairmanStepDiagnostics:
+    """Shared ChairMan geometry and failure reasons before a reset."""
 
     def _collect_step_diagnostics(self, infos, dones, timeout):
         task = self.env.env.handler.task
@@ -103,6 +102,24 @@ class StableBaseline3VecEnv(_MultiEnv):
         measurements = torch.stack(tuple(values.values()), dim=1).cpu().tolist()
         return {index: dict(zip(values, row)) for index, row in zip(ids.tolist(), measurements)}
 
+
+def chairman_action_groups(action_names):
+    """Indices of the physical action groups shared by both PPO variants."""
+    names = tuple(action_names)
+    return {
+        "waist": tuple(i for i, n in enumerate(names) if n.startswith("waist_")),
+        "right_arm": tuple(i for i, n in enumerate(names) if n.startswith("right_") and "_hand_" not in n),
+        "left_arm": tuple(i for i, n in enumerate(names) if n.startswith("left_") and "_hand_" not in n),
+        "right_fingers": tuple(i for i, n in enumerate(names) if n.startswith("right_hand_")),
+        "left_fingers": tuple(i for i, n in enumerate(names) if n.startswith("left_hand_")),
+        "direction": tuple(range(len(names) - 3, len(names))),
+    }
+
+
+class StableBaseline3VecEnv(ChairmanStepDiagnostics, _MultiEnv):
+    """Partition one physical action into six independently trained policies."""
+    POLICY_NAMES = POLICY_NAMES
+
     def __init__(self, env):
         super().__init__(env)
         configured = getattr(env.scenario.task, "separate_policy_specs", {}) or {}
@@ -133,15 +150,7 @@ class StableBaseline3VecEnv(_MultiEnv):
         }
 
     def _build_action_groups(self):
-        names = tuple(self.action_names)
-        return {
-            "waist": tuple(i for i, n in enumerate(names) if n.startswith("waist_")),
-            "right_arm": tuple(i for i, n in enumerate(names) if n.startswith("right_") and "_hand_" not in n),
-            "left_arm": tuple(i for i, n in enumerate(names) if n.startswith("left_") and "_hand_" not in n),
-            "right_fingers": tuple(i for i, n in enumerate(names) if n.startswith("right_hand_")),
-            "left_fingers": tuple(i for i, n in enumerate(names) if n.startswith("left_hand_")),
-            "direction": tuple(range(len(names) - 3, len(names))),
-        }
+        return chairman_action_groups(self.action_names)
 
     def _build_observation_groups(self):
         groups, cursor = OrderedDict(), 0

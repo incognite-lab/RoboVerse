@@ -20,11 +20,15 @@ from metasim.cfg.sensors import PinholeCameraCfg, NyxGaussianSplatCameraCfg, Gyr
 from metasim.constants import PhysicStateType, SimType
 from metasim.wrapper.gym_vec_env import MetaSimVecEnv
 from stable_baselines3 import PPO
-from callbacks import TensorboardMetricsCallback, SaveModelCallback,RewardPlotCallback,EvalCallback
 import numpy as np
 from metasim.cfg.lights import DistantLightCfg, CylinderLightCfg
 
-from utils import ObsSaver
+if __package__:
+    from .callbacks import TensorboardMetricsCallback, SaveModelCallback, RewardPlotCallback, EvalCallback
+    from .utils import ObsSaver
+else:
+    from callbacks import TensorboardMetricsCallback, SaveModelCallback, RewardPlotCallback, EvalCallback
+    from utils import ObsSaver
 import time
 
 

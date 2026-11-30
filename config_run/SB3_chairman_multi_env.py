@@ -52,6 +52,7 @@ class StableBaseline3VecEnv(_ChairmanVecEnv):
             getattr(env.scenario.task, "verbose_motion_diagnostics", False)
         )
         super().__init__(env)
+        self._physical_observation_shape = self.observation_space.shape
         self._reach_waypoint_debug_objects = []
         self._reach_waypoint_visualization_failed = False
         self._center_of_mass_debug_objects = []
@@ -194,7 +195,7 @@ class StableBaseline3VecEnv(_ChairmanVecEnv):
     @property
     def stage_observation_indices(self) -> tuple[int, ...]:
         """One-hot stage columns, followed by the two hand-distance features."""
-        start = self.observation_space.shape[0] - self.num_stages - 2
+        start = self._physical_observation_shape[0] - self.num_stages - 2
         return tuple(range(start, start + self.num_stages))
 
     def set_curriculum_max_stage(self, stage: int) -> None:
@@ -338,11 +339,11 @@ class StableBaseline3VecEnv(_ChairmanVecEnv):
             dim=1,
         )
         result = torch.cat((obs, extra_obs), dim=1)
-        if tuple(result.shape[1:]) != self.observation_space.shape:
+        if tuple(result.shape[1:]) != self._physical_observation_shape:
             raise RuntimeError(
                 "Torch Chairman observation has unexpected shape "
                 f"{tuple(result.shape)}, expected ({self.num_envs}, "
-                f"{self.observation_space.shape[0]})"
+                f"{self._physical_observation_shape[0]})"
             )
         return result
 
@@ -562,6 +563,10 @@ class StableBaseline3VecEnv(_ChairmanVecEnv):
         self._update_debug_visualizations()
         return self.add_extra_to_obs_torch(obs)
 
+    def _before_torch_auto_reset(self, obs, dones, timeout):
+        """Optional metadata from the physical state at the end of a step."""
+        return {}
+
     def torch_step(
         self, actions: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, dict[str, torch.Tensor]]:
@@ -595,6 +600,7 @@ class StableBaseline3VecEnv(_ChairmanVecEnv):
         if train_stage is not None:
             reset_mask |= (completed == train_stage) | (stage_after_event != train_stage)
             dones |= reset_mask
+        step_metadata = self._before_torch_auto_reset(obs, dones, timeout)
         reset_ids = reset_mask.nonzero(as_tuple=False).flatten()
         if reset_ids.numel():
             self.timesteps.index_fill_(0, reset_ids, 0.0)
@@ -604,12 +610,14 @@ class StableBaseline3VecEnv(_ChairmanVecEnv):
         observation = self.add_extra_to_obs_torch(obs)
         self._update_debug_visualizations()
         metadata = {
+            **step_metadata,
             "stage_before": stage_before,
             "stage_after_event": stage_after_event,
             "stage_after": self.get_current_stages_torch(),
             "completed_stage": completed,
             "physical_done": reset_mask,
             "task_success": success,
+            "unsuccessful": unsuccessful,
             "timeout": timeout,
             "reward_terms": reward_terms,
             "failure_masks": {**getattr(task, "failure_masks", {}), "global_timeout": timeout},

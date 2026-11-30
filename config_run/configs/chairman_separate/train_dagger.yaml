@@ -3,7 +3,7 @@ robots: [g1_with_hands]
 fix_base_link: false
 task: chairmanseparate
 decimation: 5
-num_envs: 80
+num_envs: 100
 headless: true
 # Hide only the simulated ground mesh; physical ground collisions remain.
 render_ground: false

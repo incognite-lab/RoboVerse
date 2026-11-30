@@ -67,7 +67,7 @@ dagger_image_height: 360
 eval_visual_augmentation: true
 eval_augmentation_seed: 90210
 
-load_model_path: ./config_run/output/dagger_separate_l40_stable_v2_640x360_3
+load_model_path: ./config_run/output/dagger_separate_l40_stable_v2_640x360
 eval_episodes: 10
 eval_total_step_cap: 6000
 eval_count_timeouts_as_failures: true

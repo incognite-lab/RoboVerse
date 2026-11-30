@@ -1,0 +1,58 @@
+sim: genesis
+robots: [g1_with_hands]
+fix_base_link: false
+task: chairmanseparate
+decimation: 5
+num_envs: 1
+headless: true
+add_table: true
+env_spacing: 4.0
+seed: 0
+log_stage_transitions: true
+reset_to_stage0: true
+use_snapshot_curriculum: false
+snapshot_save_probability: 0.0
+
+# Součet vah z chairman_separate/train_ppo, pokud stejný reward
+# používá více policy. Nula složku odměny vypne.
+reward_weights:
+  CenteredUpperBodyCOMReward: 1.0
+  TerminationCfg: -10.0
+  FaceChairAllStagesReward: 0.3
+  WaistVelocityPenalty: -0.2
+  PulledChairStillnessReward: -0.6
+  RightStage0ArmPoseReward: 1.0
+  LeftStage0ArmPoseReward: 1.0
+  ArmStageProgressReward: 2.0
+  RightHandDistanceReward: 1.2
+  LeftHandDistanceReward: 1.2
+  RightHandOrientationReward: 0.8
+  LeftHandOrientationReward: 0.8
+  RightArmVelocityPenalty: -0.1
+  LeftArmVelocityPenalty: -0.1
+  RightStage3HandDriftPenalty: -0.1
+  LeftStage3HandDriftPenalty: -0.1
+  PullChairReward: 1.75
+  KeepChairStillPenaltyArms: -2.0
+  RightOpenFingersReward: 0.5
+  LeftOpenFingersReward: 0.5
+  FingerStageProgressReward: 1.0
+  RightStage2FingerJointPositionReward: 1.0
+  LeftStage2FingerJointPositionReward: 1.0
+  RightReleaseFingersReward: 1.0
+  LeftReleaseFingersReward: 1.0
+  ApproachAndStandReward: 2.0
+  PelvisFacingChairReward: 0.15
+  DirectionStageProgressReward: 1.0
+  Stage3ReverseVelocityReward: 2.0
+  StayNearAnchorReward: 0.15
+  KeepChairStillPenaltyWalk: -1.0
+
+# PolicyDeltaAction pro jednotlivé skupiny téže společné akce.
+action_delta:
+  waist: {weight: -0.2, scale: 0.25}
+  right_arm: {weight: -0.02, scale: 0.35}
+  left_arm: {weight: -0.02, scale: 0.35}
+  right_fingers: {weight: -0.01, scale: 0.35}
+  left_fingers: {weight: -0.01, scale: 0.35}
+  direction: {weight: -0.1, scale: 0.15}
