@@ -60,13 +60,13 @@
     <visual>
       <origin xyz="-0.015 0.07 0" rpy="1.5708 0 0" />
       <geometry>
-        <mesh filename="chair.obj" scale="1.0 1.0 1.0" />
+        <mesh filename="chair.obj" scale="1.12 1.0 1.1" />
       </geometry>
     </visual>
     <collision>
       <origin xyz="-0.015 0.07 0" rpy="1.5708 0 0" />
       <geometry>
-        <mesh filename="chair.obj" scale="1.0 1.0 1.0" />
+        <mesh filename="chair.obj" scale="1.12 1.0 1.1" />
       </geometry>
     </collision>
     <inertial>
