@@ -154,6 +154,9 @@ class GenesisHandler(BaseSimHandler):
         if ruler_config:
             from metasim.utils.nyx_ruler import build_ruler
             self._nyx_ruler = build_ruler(self.scene_inst,ruler_config)
+        self._nyx_calibration_camera = None
+        calibration_config = getattr(self.scenario, 'nyx_preview_calibration_camera', None)
+        calibration_name = getattr(self.scenario, 'nyx_preview_camera_name', None)
 
         # ## Add cameras
         # for camera in self.cameras:
@@ -187,6 +190,14 @@ class GenesisHandler(BaseSimHandler):
                         break
 
             if isinstance(camera, NyxGaussianSplatCameraCfg):
+                render_fov = None
+                if (calibration_config is not None and self._nyx_calibration_camera is None
+                        and calibration_name in (None, camera.name)):
+                    from metasim.utils.nyx_calibration_camera import build_calibration_camera
+                    self._nyx_calibration_camera = build_calibration_camera(
+                        self.scene_inst, calibration_config, show_marker=camera.render_sim_geometry,
+                    )
+                    render_fov = self._nyx_calibration_camera.settings.render_fov
                 camera_inst = self._nyx_splat.make_camera(
                     self.scene_inst,
                     camera,
@@ -195,6 +206,7 @@ class GenesisHandler(BaseSimHandler):
                     robot=self.robot,
                     objects=self.scenario.objects,
                     calibration_light_intensity=self._nyx_ruler.settings.light_intensity if self._nyx_ruler else 0.,
+                    preview_render_fov=render_fov,
                 )
                 if mount_link is not None:
                     self._add_camera_debug_marker(

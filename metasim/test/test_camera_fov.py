@@ -85,6 +85,24 @@ class CameraFovTest(unittest.TestCase):
         image = torch.zeros(2, 128, 128, 3, dtype=torch.uint8)
         self.assertIs(legacy.resample_rgb(image), image)
 
+    def test_live_fov_changes_both_axes_of_the_same_render(self):
+        source = make_camera_projection(128, 72, 125, 115)
+        tan_y = math.tan(math.radians(source.vertical_fov / 2))
+        y, x = torch.meshgrid(torch.arange(source.render_height) + .5 - source.render_height / 2,
+                              torch.arange(source.render_width) + .5 - source.render_width / 2,
+                              indexing="ij")
+        rays = torch.stack((x, y, torch.zeros_like(x)), dim=-1) * (2 * tan_y / source.render_height)
+        for horizontal, vertical in ((89.724604, 100.833), (100, 63.833)):
+            projection = source.window(64, 36, horizontal, vertical)
+            output = projection.resample_rgb(rays)
+            self.assertEqual(output.shape, (36, 64, 3))
+            y, x = torch.meshgrid((torch.arange(36) + .5 - 18) / projection.intrinsics[1][1],
+                                  (torch.arange(64) + .5 - 32) / projection.intrinsics[0][0],
+                                  indexing="ij")
+            torch.testing.assert_close(output[..., :2], torch.stack((x, y), dim=-1), atol=5e-7, rtol=2e-6)
+        with self.assertRaisesRegex(ValueError, "must fit"):
+            source.window(64, 36, 126, 80)
+
     def test_full_hd_center_crop_and_direct_square_have_same_intrinsics(self):
         full = camera(width=1920, height=1080, fov_vertical=65)
         crop_intrinsics = torch.tensor(full.intrinsics, dtype=torch.float64)

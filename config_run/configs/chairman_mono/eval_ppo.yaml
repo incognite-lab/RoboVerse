@@ -4,9 +4,10 @@ num_envs: 100
 eval_start_stage: 0
 # Stejný cíl jako v chairman_separate/eval_ppo. Hodnota 6 dokončí celou úlohu.
 eval_goal_stage: 5
-load_model_path: null  # Cesta k adresáři běhu nebo souboru model_final.zip.
+load_model_path: ./config_run/output/ppo_models_mono/run_2026-12-01_15-16-23_421048_chairman_mono # Cesta k adresáři běhu nebo souboru model_final.zip.
+
 # load_model_checkpoint: 50000000
-eval_checkpoint_stride: 10
+eval_checkpoint_stride: 1
 eval_episodes: 100
 eval_max_steps: 6000
 eval_count_timeouts_as_failures: true

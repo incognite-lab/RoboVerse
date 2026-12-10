@@ -12,6 +12,7 @@ from loguru import logger as log
 
 from metasim.cfg.objects import ArticulationObjCfg, PrimitiveCubeCfg, PrimitiveSphereCfg, RigidObjCfg, _FileBasedMixin
 from metasim.cfg.sensors import NyxGaussianSplatCameraCfg
+from metasim.utils.camera_projection import make_camera_projection
 
 try:
     import gs_nyx.nyx_py_renderer as npr
@@ -296,6 +297,7 @@ class NyxGaussianSplatRuntime:
     def __init__(self):
         self.splat_assets: dict[str, object] = {}
         self.camera_projections: dict[str, object] = {}
+        self.preview_render_sources: dict[str, object] = {}
         self.splat_z_up: dict[str, bool] = {}
         self.standalone_scenes: dict[str, object] = {}
         self.standalone_entities: dict[str, dict[str, object]] = {}
@@ -521,6 +523,7 @@ class NyxGaussianSplatRuntime:
         robot=None,
         objects=None,
         calibration_light_intensity=0.,
+        preview_render_fov=None,
     ):
         ensure_nyx_available()
         patch_nyx_renderer_for_genesis_vgeom_api()
@@ -556,10 +559,17 @@ class NyxGaussianSplatRuntime:
             )
 
         projection = camera.render_projection
+        render_vertical_fov = projection.vertical_fov
+        if preview_render_fov is not None:
+            # Keep enough source pixels for typical calibration FOVs around the D455.
+            source = make_camera_projection(2 * camera.width, 2 * camera.height, *preview_render_fov)
+            projection = source.window(camera.width, camera.height, camera.horizontal_fov, camera.vertical_fov)
+            self.preview_render_sources[camera.name] = source
+            render_vertical_fov = source.vertical_fov
         self.camera_projections[camera.name] = projection
         options = {
             "res": (projection.render_width, projection.render_height),
-            "fov": projection.vertical_fov,
+            "fov": render_vertical_fov,
             "near": camera.clipping_range[0],
             "far": camera.clipping_range[1],
             "spp": camera.spp,

@@ -7,11 +7,9 @@ python config_run/main_separate.py chairman_separate/calibrate_nyx
 ```
 
 Konfigurace `chairman_separate/calibrate_nyx.yaml` používá jedno prostředí
-a jedno ovladatelné GLFW okno s obrazem vykresleným Nyxem. Zobrazuje splat
-i skutečnou geometrii robota, židle a podlahy v jedné scéně. Režim
-`preview_nyx` má ve výchozím nastavení `nyx_preview_policy.enabled: false`:
-nepotřebuje váhy a po resetu pravidelně renderuje bez krokování fyziky.
-Volitelně může spustit naučenou policy a pozastavit celou simulaci mezerníkem.
+a jedno ovladatelné GLFW okno se splatem a geometrií robota a židle.
+S `nyx_preview_policy.enabled: false` renderuje statickou scénu bez načítání
+vah. Při zapnutém přehrávání lze celou simulaci pozastavit mezerníkem.
 
 Klikni do okna, aby přijímalo klávesy. Držení pohybových kláves umožňuje
 plynulý pohyb podle uplynulého času; mimo aktivní okno se kamera nepohybuje.
@@ -25,18 +23,20 @@ plynulý pohyb podle uplynulého času; mimo aktivní okno se kamera nepohybuje.
 | Šipky nahoru / dolů | Naklonění pohledu nahoru / dolů |
 | Šipky doleva / doprava | Otočení jako Q / E |
 | Shift + pohyb | Trojnásobná rychlost |
-| C nebo Tab | Přepnutí volná kamera / kamera robota |
-| 1 / 2 | Přímo volná kamera / kamera robota |
-| H | Návrat do počátečního volného pohledu |
+| C nebo Tab | Vnější pohled na robota (TPV) / položená kalibrační kamera |
+| 1 / 2 / 3 / 4 | Přímo TPV / kalibrační kamera / kamera na hlavě / volný pohled |
+| M | Numerická klávesnice ovládá kameru nebo pravítko |
+| F8 | Zadání vodorovného a svislého FOV do terminálu |
+| H | Návrat do počáteční polohy TPV nebo volného pohledu |
 | P | Výpis aktuální polohy, směru a up vektoru |
 | Mezerník | Při zapnuté policy pozastavení / pokračování celé fyziky a řízení |
 | Esc nebo zavření okna | Ukončení náhledu |
 
-Při návratu z robotí kamery se obnoví poslední volný pohled. V robotím
-pohledu pohybové klávesy nemění montáž ani kalibraci. Poloha a orientace se
-počítají ze skutečné světové pózy `head_link`, montážního posunu a quaternionu
-kamery; optická osa je lokální −Z, image up lokální +Y jako v Nyx pluginu.
-Pro oba pohledy slouží jediný renderovací senzor, aby se splat nenačetl dvakrát.
+TPV a volný pohled ovládají W/A/S/D, Q/E, R/F a šipky. TPV sleduje posun
+robota a dovoluje současně měnit odstup i natočení pohledu.
+Kamera na hlavě používá `head_link` a montáž z konfigurace
+uvedené v `nyx_preview_robot_camera_config`. Pro všechny pohledy slouží jeden
+Nyx senzor.
 
 ```yaml
 nyx_preview_controls: true
@@ -46,10 +46,30 @@ nyx_preview_robot_camera_config: chairman_separate/train_dagger
 nyx_preview_robot_camera_name: camera0
 ```
 
-Montáž robotí kamery se čte přímo z uvedené train/eval konfigurace,
-nepřepisuje se v ní. FOV kalibrační kamery musí odpovídat robotí kameře;
-náhled zachovává své rozlišení (výchozí 1280×720, tedy vyšší než policy).
-Po změně zdrojového configu náhled restartuj.
+### Položení kamery a ladění FOV
+
+1. Zůstaň v TPV nebo přepni na volný pohled klávesou 4. Modrá krychle znázorňuje
+   kameru. Červená stěna ukazuje její horní stranu a žlutá šipka směr pohledu.
+   Numerická klávesnice výchozího režimu CAM
+   posouvá její optický střed po světových osách stejně jako pravítko.
+   Num7/1 a Num/✱ kameru natáčejí, Num+/− ji otáčí kolem optické osy,
+   Ctrl zpomalí pohyb a Num0 vrátí výchozí polohu a orientaci.
+2. Přepni se klávesou C z TPV nebo klávesou 2 přímo do kalibrační kamery.
+   Po stisku F8 klikni do terminálu, zadej například `89.724604 63.833`
+   a stiskni Enter. Pořadí je vodorovné, svislé. Prázdný Enter zadání zruší.
+   Náhled během zadávání běží dál a po návratu z terminálu přijímá klávesy.
+3. V režimu CAM vypíše Num5 souřadnice `pos`, `look_at`, `up` pro
+   `nyx_preview_calibration_camera` i oba úhly. Pro příští spuštění zkopíruj
+   souřadnice do příslušné sekce a úhly do `cameras.camera1.params` v
+   `calibrate_nyx.yaml`. Kamera při startu míří vodorovně ve směru robota.
+   Pro použití uložených hodnot `look_at` a `up` nastav `align_with_robot: false`.
+
+Počáteční FOV a rozlišení výstupu určuje `calibrate_nyx.yaml`. Živá změna
+upravuje projekci položené kamery a nastavení se drží do konce relace.
+TPV, volný pohled, kamera na hlavě a student při přehrávání používají počáteční
+FOV. Živé úhly musí být kladné a vejít se do `render_fov` (výchozí 125° H
+a 115° V). Nyx vykreslí širší obraz a adaptér z něj odvodí požadovanou
+projekci ve stejném výstupním rozlišení. Těsné výřezy mohou mít méně detailů.
 
 ### Přehrávání naučené policy a pauza
 
@@ -175,7 +195,9 @@ Sada náhledu, měřidla, renderovacího adaptéru a pipeline prošla 39 testy.
 
 ### Měřicí kvádr a numerická klávesnice
 
-Kalibrační konfigurace má zapnuté `nyx_ruler.enabled: true`. V Nyx scéně
+Kalibrační konfigurace má zapnuté `nyx_ruler.enabled: true` a začíná s pravítkem
+skrytým. Přepni numerickou klávesnici na RULER klávesou M a zobraz ho
+klávesou NumDecimal. V Nyx scéně
 je skutečná 3D tyč (bez kolizí) o výchozích rozměrech **1 m × 2 cm × 2 cm**.
 Její podélná osa je lokální X. Červený střed značky A je začátek, modrý střed
 B konec; měřená délka je vzdálenost **středů** těchto značek, nikoli jejich
@@ -184,8 +206,7 @@ přepnutí do kamery robota a podléhá skutečné perspektivě a zakrytí v Nyx
 Kalibrační světlo umožňuje rozeznat barvy simulovaných objektů; tréninkové
 scény toto světlo ani měřidlo nepřidávají.
 
-Klikni do okna; ideálně zapni Num Lock. Horní číslice 1/2 nadále přepínají
-kameru, numerická klávesnice má oddělené ovládání měřidla:
+Klikni do okna a zapni Num Lock. V režimu RULER ovládá numerická klávesnice měřidlo:
 
 | Numerické klávesy | Akce |
 |---|---|
@@ -351,12 +372,13 @@ současná studentská metadata nekontrolují úhly FOV, pouze rozměry a period
 
 ## Ověření
 
-Aktuální standardní train/eval konfigurace však používají široký studentský
-vstup **640×360**. Kamera renderuje 640×360 s celkovým HFOV 90° a VFOV
-58,715507°. Společný adaptér `config_run/student_vision.py` předá celý obraz
-bez ořezu a bez zmenšení; změní pouze pořadí os na NCHW a případně zařízení.
-Výsledný vstup má stejné HFOV 90° a VFOV 58,715507° jako raw render.
-Tyto úhly jsou stále odhad D455; přesné hodnoty nahraď kalibrací RGB streamu.
+Konfigurace DAgger v `chairman_separate` používají RGB výstup **640×360**
+s HFOV 89,724604° a VFOV 58,546564°. Úhly vycházejí z naměřených ohniskových
+vzdáleností D455 (`fx ≈ 321,541809 px`, `fy ≈ 321,106995 px`). Nyx adaptér
+používá optický střed uprostřed obrazu a projekci bez zkreslení.
+Po interním převzorkování v Nyx adaptéru předá `config_run/student_vision.py`
+celý výstup kamery studentovi v rozlišení 640×360.
+Kalibrační náhled má vlastní nastavení FOV pro porovnání s reálným obrazem.
 
 Velikost studenta řídí `dagger_image_width` a `dagger_image_height` mimo sekci
 kamery. Umožňuje to ponechat raw render oddělený od vstupu sítě. Adaptér ořezává

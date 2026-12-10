@@ -131,6 +131,9 @@ def build_env(config):
         from metasim.utils.nyx_ruler import RulerSettings
         scenario.nyx_preview_ruler = config.get('nyx_ruler',{})
         RulerSettings(**scenario.nyx_preview_ruler)
+        if config.get('nyx_preview_controls', False) and 'nyx_preview_calibration_camera' in config:
+            scenario.nyx_preview_calibration_camera = config['nyx_preview_calibration_camera']
+            scenario.nyx_preview_camera_name = config.get('nyx_preview_camera_name')
     if scenario.robots[0].name != "g1_with_hands" or scenario.robots[0].fix_base_link:
         raise ValueError("Separate ChairMan requires mobile g1_with_hands and fix_base_link: false")
     base = MetaSimVecEnv(scenario, task_name=config["task"],

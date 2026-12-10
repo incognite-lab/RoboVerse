@@ -19,9 +19,9 @@ cameras:
       name: camera0
       width: 640
       height: 360
-      # Approximate full-frame D455 FOV; the student sees the entire frame.
-      fov_vertical: 58.71550708558255
-      fov_horizontal: 90.0
+      # Centered RGB projection from the measured D455 fx and fy.
+      fov_vertical: 63.833
+      fov_horizontal: 89.72460412782719
       clipping_range: [0.1, 100.0]
       mount_to: g1_with_hands
       mount_link: head_link
@@ -68,12 +68,12 @@ dagger_image_height: 360
 eval_visual_augmentation: true
 eval_augmentation_seed: 90210
 
-load_model_path: ./config_run/output/dagger_separate_l40_stable_v2_640x360/recurrent/student_model_step_57499.pth
+load_model_path: ./config_run/output/dagger_separate_l40s_inline_640x360/recurrent/student_model_step_147499.pth
 video_save_path: ./config_run/output/eval_videos/new_method_recurrent_11.mp4
 video_fps: 100
 video_slowdown: 1
-eval_episodes: 10
-eval_max_steps: 5000
+eval_episodes: 1
+eval_max_steps: 100
 
 policies:
   waist: {action_groups: [waist], observation_groups: [joint_positions, robot_body_states, pelvis_velocity, previous_policy_actions]}

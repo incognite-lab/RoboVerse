@@ -6,8 +6,9 @@ from scipy.spatial.transform import Rotation
 
 
 class PreviewCamera:
-    def __init__(self, handler, camera, robot_camera, *, speed=1., turn_speed=75.):
+    def __init__(self, handler, camera, robot_camera, *, speed=1., turn_speed=75., calibration=None):
         self.camera = handler.camera_inst_dict[camera.name]
+        self.camera_name = camera.name
         self.free_pos = np.array(camera.pos,dtype=float)
         self.free_direction = np.array(camera.look_at,dtype=float)-self.free_pos
         if np.linalg.norm(self.free_direction) < 1e-8:
@@ -25,15 +26,32 @@ class PreviewCamera:
         self.link = next((link for link in entity.links if link.name == robot_camera.mount_link),None)
         if self.link is None:
             raise ValueError(f'Robot camera link {robot_camera.mount_link!r} does not exist')
-        for field in ('horizontal_fov','vertical_fov'):
-            if not math.isclose(getattr(camera.render_projection,field),
-                                getattr(robot_camera.render_projection,field),abs_tol=1e-5):
-                raise ValueError('Preview FOV must match the robot camera FOV')
+        # The preview sensor owns the projection. The robot config supplies its mount.
         self.mount_pos = np.array(robot_camera.mount_pos or (0.05,0.,0.),dtype=float)
         w,x,y,z = robot_camera.mount_quat or (1.,0.,0.,0.)
         self.mount_rotation = Rotation.from_quat([x,y,z,w])
-        self.robot_view = False
+        self.calibration = calibration
+        self.view = 'free'
+        if calibration is not None:
+            runtime = handler._nyx_splat
+            self.projections = runtime.camera_projections
+            self.source_projection = runtime.preview_render_sources[camera.name]
+            self.base_projection = self.calibration_projection = self.projections[camera.name]
+            self.tpv_offset = self.free_pos - self._tpv_target()
+            distance = np.linalg.norm(self.tpv_offset)
+            self.tpv_direction = -self.tpv_offset / distance if distance >= 1e-8 else self.free_direction.copy()
+            self.initial_tpv = (self.tpv_offset.copy(), self.tpv_direction.copy())
+            self.view = 'tpv'
+            if calibration.settings.align_with_robot:
+                w, x, y, z = self._first(entity.get_quat(envs_idx=[0]))
+                forward = Rotation.from_quat([x, y, z, w]).apply([1., 0., 0.])
+                calibration.set_initial_heading(forward)
+            calibration.apply_marker(force=True)
         self.apply()
+
+    @property
+    def robot_view(self):
+        return self.view == 'robot'
 
     @staticmethod
     def _first(value):
@@ -42,8 +60,18 @@ class PreviewCamera:
         array = np.asarray(value,dtype=float)
         return array[0] if array.ndim > 1 else array
 
+    def _tpv_target(self):
+        return self._first(self.link.get_pos(envs_idx=[0])) - np.array([0., 0., .45])
+
     def pose(self, *, robot_view=None):
-        if not (self.robot_view if robot_view is None else robot_view):
+        view = self.view if robot_view is None else ('robot' if robot_view else 'free')
+        if view == 'calibration':
+            return self.calibration.pose()
+        if view == 'tpv':
+            position = self._tpv_target() + self.tpv_offset
+            up = [0., 1., 0.] if np.linalg.norm(self.tpv_direction[:2]) < 1e-8 else [0., 0., 1.]
+            return position, position + self.tpv_direction, np.array(up)
+        if view == 'free':
             return self.free_pos,self.free_pos+self.free_direction,np.array([0.,0.,1.])
         position = self._first(self.link.get_pos(envs_idx=[0]))
         w,x,y,z = self._first(self.link.get_quat(envs_idx=[0]))
@@ -53,36 +81,68 @@ class PreviewCamera:
         return position,position+rotation.apply([0.,0.,-1.]),rotation.apply([0.,1.,0.])
 
     def apply(self, *, robot_view=None):
+        if self.calibration is not None:
+            use_calibration_fov = robot_view is None and self.view == 'calibration'
+            self.projections[self.camera_name] = self.calibration_projection if use_calibration_fov else self.base_projection
         pos,lookat,up = self.pose(robot_view=robot_view)
         self.camera.update_camera_pose(pos=tuple(pos),lookat=tuple(lookat),up=tuple(up))
 
+    def set_calibration_fov(self, horizontal, vertical):
+        self.calibration_projection = self.source_projection.window(
+            self.base_projection.width, self.base_projection.height, horizontal, vertical,
+        )
+
+    def print_calibration(self):
+        pos, look_at, up = self.calibration.pose()
+        print(f'nyx_preview_calibration_camera:\n'
+              f'  pos: {pos.tolist()}\n  look_at: {look_at.tolist()}\n  up: {up.tolist()}\n'
+              f'\n# cameras.camera1.params\n'
+              f'fov_horizontal: {self.calibration_projection.horizontal_fov:.12g}\n'
+              f'fov_vertical: {self.calibration_projection.vertical_fov:.12g}', flush=True)
+
+    def _move_view(self, position, direction, held, dt):
+        dt = min(max(float(dt), 0.), .1)  # Limit jumps after a slow render.
+        yaw = math.atan2(direction[1], direction[0])
+        pitch = math.asin(float(np.clip(direction[2], -1., 1.)))
+        turn = math.radians(self.turn_speed) * dt
+        yaw += turn * (('q' in held or 'left' in held) - ('e' in held or 'right' in held))
+        pitch += turn * (('up' in held) - ('down' in held))
+        pitch = np.clip(pitch, -math.radians(89), math.radians(89))
+        direction = np.array([math.cos(pitch) * math.cos(yaw),
+                              math.cos(pitch) * math.sin(yaw), math.sin(pitch)])
+        up = np.array([0., 0., 1.])
+        right = np.cross(direction, up)
+        right /= np.linalg.norm(right)
+        move = (direction * (('w' in held) - ('s' in held))
+                + right * (('d' in held) - ('a' in held))
+                + up * (('r' in held) - ('f' in held)))
+        length = np.linalg.norm(move)
+        if length > 0:
+            position += move / length * self.speed * dt * (3 if 'shift' in held else 1)
+        return direction
+
     def update(self, held, pressed, dt):
-        if 'c' in pressed or 'tab' in pressed:
-            self.robot_view = not self.robot_view
-        if '1' in pressed:
-            self.robot_view = False
-        if '2' in pressed:
-            self.robot_view = True
+        if self.calibration is None:
+            if 'c' in pressed or 'tab' in pressed:
+                self.view = 'free' if self.robot_view else 'robot'
+            selections = {'1': 'free', '2': 'robot'}
+        else:
+            if 'c' in pressed or 'tab' in pressed:
+                self.view = 'tpv' if self.view == 'calibration' else 'calibration'
+            selections = {'1': 'tpv', '2': 'calibration', '3': 'robot', '4': 'free'}
+        for key, view in selections.items():
+            if key in pressed:
+                self.view = view
         if 'h' in pressed:
-            self.free_pos,self.free_direction = (x.copy() for x in self.initial)
-            self.robot_view = False
-        dt = min(max(float(dt),0.),.1)  # Never jump after a slow render/build.
-        if not self.robot_view:
-            yaw = math.atan2(self.free_direction[1],self.free_direction[0])
-            pitch = math.asin(float(np.clip(self.free_direction[2],-1.,1.)))
-            yaw += math.radians(self.turn_speed)*dt*(('q' in held or 'left' in held)-('e' in held or 'right' in held))
-            pitch += math.radians(self.turn_speed)*dt*(('up' in held)-('down' in held))
-            pitch = np.clip(pitch,-math.radians(89),math.radians(89))
-            self.free_direction = np.array([math.cos(pitch)*math.cos(yaw),
-                                           math.cos(pitch)*math.sin(yaw),math.sin(pitch)])
-            up = np.array([0.,0.,1.])
-            right = np.cross(self.free_direction,up)
-            right /= np.linalg.norm(right)
-            move = (self.free_direction*(('w' in held)-('s' in held))
-                    +right*(('d' in held)-('a' in held))+up*(('r' in held)-('f' in held)))
-            length = np.linalg.norm(move)
-            if length > 0:
-                self.free_pos += move/length*self.speed*dt*(3 if 'shift' in held else 1)
+            if self.view == 'tpv':
+                self.tpv_offset, self.tpv_direction = (x.copy() for x in self.initial_tpv)
+            else:
+                self.free_pos, self.free_direction = (x.copy() for x in self.initial)
+                self.view = 'free'
+        if self.view == 'tpv':
+            self.tpv_direction = self._move_view(self.tpv_offset, self.tpv_direction, held, dt)
+        elif self.view == 'free':
+            self.free_direction = self._move_view(self.free_pos, self.free_direction, held, dt)
         self.apply()
         if 'p' in pressed:
             pos,lookat,up = self.pose()
@@ -90,6 +150,9 @@ class PreviewCamera:
 
     @property
     def mode(self):
+        if self.calibration is not None:
+            return {'tpv': 'TPV', 'calibration': 'CALIBRATION CAMERA',
+                    'robot': 'ROBOT HEAD', 'free': 'FREE'}[self.view]
         return 'ROBOT (C: free)' if self.robot_view else 'FREE (C: robot)'
 
 
@@ -117,7 +180,8 @@ class PreviewWindow:
             self.texture_shape = None
             self.pressed = set()
             self.keys = {name:getattr(glfw,'KEY_'+name.upper()) for name in
-                         ('w','s','a','d','q','e','r','f','c','tab','1','2','h','p','g','v','space','left','right','up','down',
+                         ('w','s','a','d','q','e','r','f','c','tab','1','2','3','4','h','p','g','v','m','f8',
+                          'space','left','right','up','down',
                           'kp_0','kp_1','kp_2','kp_3','kp_4','kp_5','kp_6','kp_7','kp_8','kp_9',
                           'kp_add','kp_subtract','kp_divide','kp_multiply','kp_enter','kp_decimal')}
             reverse = {key:name for name,key in self.keys.items()}

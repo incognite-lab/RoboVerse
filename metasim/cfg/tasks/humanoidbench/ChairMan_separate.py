@@ -3547,7 +3547,7 @@ class ChairmanseparateCfg(HumanoidTaskCfg):
     objects = [
         ArticulationObjCfg(
             name="chair",
-            urdf_path="roboverse_data/assets/humanoidbench/chairs/chair3/foldable_chair_debug.urdf",
+            urdf_path="roboverse_data/assets/humanoidbench/chairs/chair4/foldable_chair_debug.urdf",
             default_position=[0.0, 0.0, 0.0],
             fix_base_link=True,
             colapse_fixed_joints=False,

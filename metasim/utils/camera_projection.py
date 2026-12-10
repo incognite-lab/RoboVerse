@@ -40,11 +40,25 @@ class CameraProjection:
     render_width: int
     render_height: int
     crop_x: float
+    crop_y: float = 1.
 
     @property
     def needs_resampling(self):
         return ((self.render_width, self.render_height) != (self.width, self.height)
-                or not math.isclose(self.crop_x, 1.0, abs_tol=1e-12, rel_tol=0))
+                or not math.isclose(self.crop_x, 1.0, abs_tol=1e-12, rel_tol=0)
+                or not math.isclose(self.crop_y, 1.0, abs_tol=1e-12, rel_tol=0))
+
+    def window(self, width, height, horizontal_fov, vertical_fov):
+        """Project a narrower view from the same raw renderer frame."""
+        horizontal_fov, vertical_fov = resolve_camera_fovs(
+            width, height, horizontal=horizontal_fov, vertical=vertical_fov,
+        )
+        if horizontal_fov > self.horizontal_fov or vertical_fov > self.vertical_fov:
+            raise ValueError(f"FOV must fit inside the render ({self.horizontal_fov:g}° H, {self.vertical_fov:g}° V)")
+        crop_x = self.crop_x * math.tan(math.radians(horizontal_fov / 2)) / math.tan(math.radians(self.horizontal_fov / 2))
+        crop_y = self.crop_y * math.tan(math.radians(vertical_fov / 2)) / math.tan(math.radians(self.vertical_fov / 2))
+        return CameraProjection(width, height, horizontal_fov, vertical_fov,
+                                self.render_width, self.render_height, crop_x, crop_y)
 
     @property
     def intrinsics(self):
@@ -83,7 +97,8 @@ def _sampling_grid(projection, device):
     # align_corners=False samples the output pixel centers. Fractional crop_x
     # corrects integer rounding of the internal renderer width, so BOTH FOVs
     # describe the final projection, not merely an approximate aspect ratio.
-    theta = torch.tensor([[[projection.crop_x, 0., 0.], [0., 1., 0.]]], device=device, dtype=torch.float32)
+    theta = torch.tensor([[[projection.crop_x, 0., 0.], [0., projection.crop_y, 0.]]],
+                         device=device, dtype=torch.float32)
     return F.affine_grid(theta, (1, 3, projection.height, projection.width), align_corners=False)
 
 

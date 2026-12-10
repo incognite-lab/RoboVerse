@@ -95,3 +95,10 @@ id_rsa*
 
 # for sapien
 *.convex.stl
+
+# Local source exports for chair4
+/roboverse_data/assets/humanoidbench/chairs/chair4/jf3ild9e4hqo4fqo/*.stl
+/roboverse_data/assets/humanoidbench/chairs/chair4/jf3ild9e4hqo4fqo/*.usdz
+/roboverse_data/assets/humanoidbench/chairs/chair4/jf3ild9e4hqo4fqo/**/*.obj
+/roboverse_data/assets/humanoidbench/chairs/chair4/jf3ild9e4hqo4fqo/**/*.usdc
+!/roboverse_data/assets/humanoidbench/chairs/chair4/jf3ild9e4hqo4fqo/tripo_convert_697059ab-9511-4e9c-a98e-17d8811f726a/office_chair_3d_model_basecolor.jpg

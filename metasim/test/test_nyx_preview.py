@@ -67,6 +67,35 @@ class NyxPreviewTest(unittest.TestCase):
                 preview_nyx(config,base)
             base.reset.assert_not_called()
 
+    def test_live_fov_waits_for_terminal_and_keypad_switches_targets(self):
+        base, handler = self.make_base()
+        handler._nyx_calibration_camera = Mock()
+        handler._nyx_calibration_camera.settings.render_fov = (125., 115.)
+        handler._nyx_ruler = Mock(caption='Ruler')
+        handler.get_camera_states.side_effect = None
+        handler.get_camera_states.return_value = {'camera0': SimpleNamespace(rgb=object())}
+        window = SimpleNamespace(poll=Mock(side_effect=[
+            ({'kp_6'}, {'f8'}), ({'kp_6'}, {'m'}), ({'kp_6'}, set()),
+        ]), closed=False, show=Mock(), close=Mock())
+        controller = Mock(mode='TPV', calibration_projection=SimpleNamespace(horizontal_fov=90., vertical_fov=64.))
+        terminal = Mock()
+        terminal.isatty.return_value = True
+        terminal.readline.return_value = '89.7246 63.833\n'
+        with patch('config_run.nyx_preview_controls.PreviewCamera', return_value=controller), \
+             patch('config_run.nyx_preview_controls.PreviewWindow', return_value=window), \
+             patch('config_run.nyx_preview.robot_camera_from_config'), \
+             patch('config_run.nyx_preview.sys.stdin', terminal), \
+             patch('config_run.nyx_preview.select.select', side_effect=[
+                 ([], [], []), ([terminal], [], []),
+             ]), patch('config_run.nyx_preview.time.sleep'):
+            frames = preview_nyx(dict(nyx_preview_controls=True, nyx_preview_max_frames=3), base)
+        self.assertEqual(frames, 3)
+        controller.set_calibration_fov.assert_called_once_with(89.7246, 63.833)
+        handler._nyx_calibration_camera.update.assert_called_once()
+        self.assertEqual(handler._nyx_ruler.update.call_count, 2)
+        self.assertIn('Enter FOV in terminal', window.show.call_args_list[0].args[1])
+        self.assertIn('Keypad: RULER', window.show.call_args_list[1].args[1])
+
     def test_g_resamples_and_v_restores_clean_renderer_image(self):
         from config_run.visual_augmentation import VisualAugmentation
         base,handler = self.make_base()

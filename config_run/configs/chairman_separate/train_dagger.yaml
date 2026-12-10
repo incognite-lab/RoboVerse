@@ -17,12 +17,12 @@ cameras:
     type: NyxGaussianSplatCameraCfg
     params:
       name: camera0
-      # Full raw render 640x360 -> student, no crop or image downsampling.
+      # Pass the full 640x360 camera output to the student.
       width: 640
       height: 360
-      # Approximate full-frame D455 FOV; the student sees the entire frame.
-      fov_vertical: 58.71550708558255
-      fov_horizontal: 90.0
+      # Centered RGB projection from the measured D455 fx and fy.
+      fov_vertical: 58.546563906040156
+      fov_horizontal: 89.72460412782719
       clipping_range: [0.1, 100.0]
       mount_to: g1_with_hands
       mount_link: head_link

@@ -14,16 +14,24 @@ decimation: 5
 train_or_eval: preview_nyx
 # 0 starts normally. 1–5 require a saved snapshot for that stage.
 # This stage also applies to automatic resets during policy playback.
-eval_start_stage: 4
+eval_start_stage: 0
 nyx_preview_fps: 30
 nyx_preview_max_frames: 0  # Unlimited; stop with Ctrl+C in the terminal.
 nyx_preview_controls: true
 nyx_preview_camera_name: camera0
 nyx_preview_move_speed: 1.0  # metres/second; Shift triples it.
 nyx_preview_turn_speed: 75.0  # degrees/second.
-# C/Tab toggles the same view to the head-mounted camera defined here.
+# Press 3 to view the head-mounted camera defined here.
 nyx_preview_robot_camera_config: chairman_separate/train_dagger
 nyx_preview_robot_camera_name: camera0
+# C/Tab switches between robot TPV and the placed camera. F8 edits its FOV in the terminal.
+nyx_preview_calibration_camera:
+  pos: [-2.7, -1.0, 1.3]  # Optical centre in scene coordinates, in metres.
+  align_with_robot: true  # Level the camera and use the robot's initial heading.
+  look_at: [-2.0, 0.0, 1.1]
+  render_fov: [125.0, 115.0]  # Maximum HFOV/VFOV available live.
+  move_speed: 0.25
+  turn_speed: 45.0
 # Optional learned-policy playback. Space freezes/resumes ALL physics + policy memory;
 # free-flight / robot camera switching remains active while paused.
 nyx_preview_policy:
@@ -38,7 +46,8 @@ nyx_preview_augmentation: true
 nyx_preview_augmentation_size: [640, 360]  # Match the student's RGB input.
 # Collision-free measuring cuboid. Length axis = local X; A is the fixed start.
 nyx_ruler:
-  enabled: false  # true = show the ruler and measure distances; false = hide it.
+  enabled: true
+  start_hidden: true  # M selects the ruler. NumDecimal shows or hides it.
   size_m: [1.0, 0.02, 0.02]
   position: [-2.7, 0.0, 1.0]
   rotation_deg: [0.0, 0.0, 0.0]  # XYZ Euler angles.
@@ -59,12 +68,13 @@ cameras:
     type: NyxGaussianSplatCameraCfg
     params:
       name: camera0
-      width: 1280
-      height: 720
-      fov_vertical: 58.71550708558255
-      fov_horizontal: 90.0
+      width: 640
+      height: 360
+      # Initial FOV for all views, including the placed camera.
+      fov_vertical: 63.833
+      fov_horizontal: 89.72460412782719
       clipping_range: [0.1, 100.0]
-      # Free inspection camera; the policy's head-mounted camera is unchanged.
+      # Starting pose of the free inspection camera.
       pos: [-5.0, -4.0, 2.0]
       look_at: [-2.0, 0.0, 1.0]
       mount_to: null

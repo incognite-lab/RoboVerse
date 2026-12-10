@@ -8,6 +8,21 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 
+def move_with_keypad(position, rotation, held, dt, move_speed, turn_speed):
+    dt = min(max(float(dt), 0.), .1)
+    fine = .1 if 'control' in held else 1.
+    movement = np.array([('kp_6' in held)-('kp_4' in held),
+                         ('kp_8' in held)-('kp_2' in held),
+                         ('kp_9' in held)-('kp_3' in held)], dtype=float)
+    norm = np.linalg.norm(movement)
+    if norm:
+        position += movement / norm * move_speed * dt * fine
+    angle = math.radians(turn_speed) * dt * fine
+    turn = np.array([0., ('kp_divide' in held)-('kp_multiply' in held),
+                     ('kp_7' in held)-('kp_1' in held)]) * angle
+    return Rotation.from_rotvec(turn) * rotation if np.any(turn) else rotation
+
+
 @dataclass
 class RulerSettings:
     enabled: bool = False
@@ -21,10 +36,13 @@ class RulerSettings:
     length_step_m: float = .01
     light_intensity: float = 3.
     report_path: str = './config_run/output/nyx_calibration/measurement.json'
+    start_hidden: bool = False
 
     def __post_init__(self):
         if not isinstance(self.enabled,bool):
             raise ValueError('nyx_ruler.enabled must be true or false')
+        if not isinstance(self.start_hidden, bool):
+            raise ValueError('nyx_ruler.start_hidden must be true or false')
         for field in ('size_m','position','rotation_deg'):
             value = np.asarray(getattr(self,field),dtype=float)
             if value.shape != (3,) or not np.isfinite(value).all():
@@ -55,7 +73,7 @@ class MeasuringRuler:
         self.rotation = Rotation.from_euler('xyz',settings.rotation_deg,degrees=True)
         self.length_mm = round(settings.size_m[0]*1000)
         self.reference_length_m = settings.reference_length_m
-        self.visible = True
+        self.visible = not settings.start_hidden
         self._previous = {}
 
     @property
@@ -106,19 +124,9 @@ class MeasuringRuler:
             self._previous[id(entity)] = (pos,quat)
 
     def update(self, held, pressed, dt, camera):
-        dt = min(max(float(dt),0.),.1)
+        self.rotation = move_with_keypad(self.position, self.rotation, held, dt,
+                                         self.settings.move_speed, self.settings.turn_speed)
         fine = .1 if 'control' in held else 1.
-        movement = np.array([('kp_6' in held)-('kp_4' in held),
-                             ('kp_8' in held)-('kp_2' in held),
-                             ('kp_9' in held)-('kp_3' in held)],dtype=float)
-        norm = np.linalg.norm(movement)
-        if norm:
-            self.position += movement/norm*self.settings.move_speed*dt*fine
-        angle = math.radians(self.settings.turn_speed)*dt*fine
-        turn = np.array([0.,('kp_divide' in held)-('kp_multiply' in held),
-                         ('kp_7' in held)-('kp_1' in held)])*angle
-        if np.any(turn):
-            self.rotation = Rotation.from_rotvec(turn)*self.rotation
         step = max(1,round(self.settings.length_step_m*1000*fine))
         self.length_mm = int(np.clip(self.length_mm+step*(('kp_add' in pressed)-('kp_subtract' in pressed)),
                                      1,round(self.settings.max_length_m*1000)))
@@ -129,7 +137,7 @@ class MeasuringRuler:
             self.rotation = Rotation.from_euler('xyz',self.settings.rotation_deg,degrees=True)
             self.length_mm = round(self.settings.size_m[0]*1000)
             self.reference_length_m = self.settings.reference_length_m
-            self.visible = True
+            self.visible = not self.settings.start_hidden
         if 'kp_enter' in pressed:
             self.reference_length_m = self.length_m
             print(f'Ruler: stored real reference length = {self.reference_length_m:.3f} m',flush=True)

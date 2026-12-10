@@ -15,7 +15,7 @@ use_snapshot_curriculum: false
 snapshot_save_probability: 0.0
 load_model_path: ./config_run/output/ppo_models_separate/run_2026-10-14_19-21-47_chairman_separate
 # Sample complete numbered checkpoints from the first one. Always include final if available.
-eval_checkpoint_stride: 10  # 1 = all, 2 = first/third/fifth, 3 = first/fourth/seventh.
+eval_checkpoint_stride: 1  # 1 = all, 2 = first/third/fifth, 3 = first/fourth/seventh.
 # load_model_checkpoint: 50000000  # Optional: evaluate only this checkpoint.
 eval_episodes: 100
 eval_max_steps: 6000

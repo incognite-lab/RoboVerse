@@ -1,0 +1,12 @@
+# Blender 5.3.0 MTL File: 'None'
+# www.blender.org
+
+newmtl tripo_mat_697059ab-9511-4e9c-a98e-17d8811f726a
+Ns 122.499977
+Ka 0.309091 0.309091 0.309091
+Ks 0.500000 0.500000 0.500000
+Ke 0.000000 0.000000 0.000000
+Ni 1.400000
+d 1.000000
+illum 3
+map_Kd jf3ild9e4hqo4fqo/tripo_convert_697059ab-9511-4e9c-a98e-17d8811f726a/office_chair_3d_model_basecolor.jpg

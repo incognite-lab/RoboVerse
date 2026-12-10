@@ -1,5 +1,7 @@
 """Interactive Nyx calibration with optional policy playback and physics pause."""
 import math
+import select
+import sys
 import time
 
 from loguru import logger as log
@@ -52,6 +54,9 @@ def preview_nyx(config, base, env=None):
     if playback is None:
         base.reset()
     ruler = getattr(handler,'_nyx_ruler',None)
+    calibration = getattr(handler, '_nyx_calibration_camera', None)
+    keypad_camera = True
+    fov_prompt = False
     if ruler is not None:
         ruler.apply()
         log.info('Ruler: Num4/6 X, Num2/8 Y, Num3/9 Z; Num7/1 yaw, Num/ and Num* pitch; '
@@ -77,13 +82,20 @@ def preview_nyx(config, base, env=None):
         if camera is None:
             raise ValueError(f'Preview camera {camera_name!r} does not exist')
         controller = PreviewCamera(handler,camera,robot_camera_from_config(config),
-            speed=config.get('nyx_preview_move_speed',1.),turn_speed=config.get('nyx_preview_turn_speed',75.))
+            speed=config.get('nyx_preview_move_speed',1.),turn_speed=config.get('nyx_preview_turn_speed',75.),
+            calibration=calibration)
         if playback is not None and playback.adapter is not None and playback.adapter.camera_name != camera_name:
             raise ValueError('Student checkpoint camera_name must match nyx_preview_camera_name')
         window = PreviewWindow(camera.width,camera.height)
-        log.info('Controls: WASD move, QE yaw, RF height, arrows pitch/yaw, Shift faster; '
-                 'C/Tab toggle free/robot, 1 free, 2 robot, H reset free, P print pose, Esc quit. '
-                 'Click the calibration window to focus keyboard input.')
+        if calibration is not None:
+            log.info('C/Tab: TPV or placed camera. 3: robot head. 4: free flight. '
+                     'M: switch keypad between camera and ruler. F8: enter HFOV and VFOV in the terminal. '
+                     'Camera keypad: Num4/6 X, Num2/8 Y, Num3/9 Z, Num7/1 yaw, Num/* pitch, '
+                     'Num+/- roll, Ctrl finer, Num0 reset pose, Num5 print pose and FOV.')
+        else:
+            log.info('C/Tab toggle free/robot, 1 free, 2 robot.')
+        log.info('Navigation: WASD move, QE yaw, RF height, arrows pitch/yaw, Shift faster. '
+                 'H reset view, P print viewed pose, Esc quit. Click the window to focus it.')
         if playback is not None:
             log.info('Space toggles physics + policy pause; camera controls stay active. '
                      'One running preview frame advances one control step; slow rendering slows playback.')
@@ -106,8 +118,37 @@ def preview_nyx(config, base, env=None):
                 if playback is not None and 'space' in pressed:
                     paused = not paused
                     log.info('Nyx policy playback {}', 'PAUSED' if paused else 'RUNNING')
+                if calibration is not None:
+                    if 'm' in pressed and ruler is not None:
+                        keypad_camera = not keypad_camera
+                    if 'f8' in pressed:
+                        if fov_prompt:
+                            fov_prompt = False
+                            log.info('FOV entry cancelled.')
+                        elif sys.stdin.isatty():
+                            fov_prompt = True
+                            horizontal, vertical = calibration.settings.render_fov
+                            print(f'Enter HFOV VFOV in degrees (max {horizontal:g} {vertical:g}), then Enter. '
+                                  'An empty line cancels.', flush=True)
+                        else:
+                            log.warning('FOV entry needs an interactive terminal on stdin.')
+                    if fov_prompt and select.select([sys.stdin], [], [], 0)[0]:
+                        fov_prompt = False
+                        line = sys.stdin.readline().strip()
+                        if line:
+                            try:
+                                horizontal, vertical = map(float, line.split())
+                                controller.set_calibration_fov(horizontal, vertical)
+                            except ValueError as error:
+                                log.warning('Invalid FOV. Enter two angles in degrees, e.g. 89.7246 63.833. {}', error)
+                            else:
+                                log.info('Calibration camera FOV set to {}° H, {}° V.', horizontal, vertical)
+                    if keypad_camera:
+                        calibration.update(held, pressed, started-previous)
+                        if 'kp_5' in pressed:
+                            controller.print_calibration()
                 controller.update(held,pressed,started-previous)
-                if ruler is not None:
+                if ruler is not None and (calibration is None or not keypad_camera):
                     ruler.update(held,pressed,started-previous,camera)
                 if augmentation is not None:
                     if 'g' in pressed or ('v' in pressed and augmentation_parameters is None):
@@ -128,6 +169,12 @@ def preview_nyx(config, base, env=None):
             if window is not None:
                 rgb = states[camera_name].rgb
                 caption = controller.mode
+                if calibration is not None:
+                    fov = controller.calibration_projection
+                    target = 'CAM' if keypad_camera else 'RULER'
+                    caption += f' | Keypad: {target} (M) | Cal FOV {fov.horizontal_fov:.2f} x {fov.vertical_fov:.2f} (F8)'
+                    if fov_prompt:
+                        caption += ' | Enter FOV in terminal'
                 if playback is not None:
                     caption += ' | '+playback.caption(paused)
                 if augmentation is not None:
